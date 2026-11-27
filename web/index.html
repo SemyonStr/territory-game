@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#10212c">
+  <title>Точка захвата</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="header">
+    <div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><h1>Точка захвата</h1></div>
+    <button id="leave" class="quiet" hidden>К списку игр</button>
+  </header>
+
+  <main class="layout">
+    <section class="field" aria-label="Игровое поле">
+      <div class="field-header"><strong id="field-label">Поле 8 × 8</strong><span id="room-label"></span></div>
+      <div class="board-frame">
+        <svg id="board" role="group" tabindex="0" aria-label="Поле. Стрелки выбирают точку, Enter подтверждает клик."></svg>
+        <p id="board-caption" class="board-caption">Выбери режим игры</p>
+      </div>
+      <p id="feedback" role="status" aria-live="polite"></p>
+    </section>
+
+    <aside class="side">
+      <section id="lobby" class="panel" aria-label="Новая игра">
+        <h2>Новая игра</h2>
+        <p>Соединяй точки своего цвета, замыкай стены и захватывай поле.</p>
+        <label for="size">Размер поля</label>
+        <select id="size"></select>
+        <button id="create-local" class="primary">Играть за одним компьютером</button>
+        <button id="create-network" class="secondary">Создать сетевую игру</button>
+        <div class="room-list">
+          <h3>Открытые комнаты</h3>
+          <div id="rooms"><p>Загружаю список…</p></div>
+        </div>
+      </section>
+
+      <section id="match" class="panel" aria-label="Ход партии" hidden>
+        <p class="seat" id="seat" hidden></p>
+        <h2 id="turn">Ход чёрных</h2>
+        <p id="instruction"></p>
+        <div class="scores" aria-label="Площадь территорий в клетках">
+          <div class="score"><span class="dot black"></span><span>Чёрные</span><strong id="score-black">0</strong></div>
+          <div class="score"><span class="dot red"></span><span>Красные</span><strong id="score-red">0</strong></div>
+        </div>
+        <div id="match-actions">
+          <button id="cancel" class="secondary">Отменить ход</button>
+          <button id="offer" class="quiet">Предложить завершение</button>
+          <div id="finish-offer" class="offer" hidden>
+            <p id="offer-text"></p>
+            <div class="offer-actions">
+              <button id="accept" class="primary">Завершить</button>
+              <button id="decline" class="secondary">Продолжить</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </aside>
+  </main>
+</body>
+</html>
