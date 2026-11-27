@@ -1,0 +1,211 @@
+"""Правила партии для обоих режимов игры."""
+
+from judge import (Point, Territory, check_boundary, contains_point, diagonal,
+                   edge_inside, neighbors, territory)
+
+
+class RuleError(ValueError):
+    pass
+
+
+def opponent(color: str) -> str:
+    return "R" if color == "B" else "B"
+
+
+ERROR_MESSAGES = {
+    "Not neighbors": "Выбери соседнюю точку по стороне или диагонали.",
+    "No point": "Стена проходит через поставленные точки.",
+    "Different colors": "Стена строится только через точки твоего цвета.",
+    "Self-intersection": "Стена не должна пересекать саму себя.",
+    "Duplicate": "Такая стена уже построена.",
+    "Inside": "Стена не может проходить внутри захваченной территории.",
+}
+
+
+class Game:
+    def __init__(self, size: int, first: str = "B") -> None:
+        if type(size) is not int or not 4 <= size <= 20:
+            raise RuleError("Размер поля должен быть от 4 до 20.")
+        self.size = size
+        self.turn = first
+        self.points: dict[Point, str] = {}
+        self.territories: list[Territory] = []
+        self.path: list[Point] = []
+        self.pending_point: Point | None = None
+        self.finish_offer: str | None = None
+        self.finished = False
+        self.message = ""
+
+    def click(self, point: Point) -> None:
+        if not all(type(value) is int and 0 <= value <= self.size for value in point):
+            raise RuleError("Эта точка находится за пределами поля.")
+        if not self.path:
+            if point not in self.points:
+                self.points[point] = self.turn
+                self.pending_point = point
+            elif self.points[point] != self.turn:
+                raise RuleError("Эта точка принадлежит сопернику.")
+            self.path.append(point)
+            self.message = ""
+            return
+
+        if point == self.path[0]:
+            if len(self.path) == 1 and self.pending_point == point:
+                self._clear_draft()
+                self.turn = opponent(self.turn)
+                self.message = ""
+                self._check_game_end()
+                return
+            if len(self.path) < 3:
+                raise RuleError("Замкни стену через три или больше точек.")
+            self._capture()
+            return
+
+        if self.points.get(point) != self.turn:
+            raise RuleError("Выбери соседнюю точку своего цвета.")
+        last = self.path[-1]
+        if not neighbors(last, point):
+            raise RuleError(ERROR_MESSAGES["Not neighbors"])
+        if point in self.path:
+            raise RuleError("Одна точка может входить в стену только один раз.")
+        step = diagonal(last, point)
+        if step is not None:
+            cell, direction = step
+            if any(diagonal(a, b) == (cell, -direction)
+                   for a, b in zip(self.path, self.path[1:])):
+                raise RuleError(ERROR_MESSAGES["Self-intersection"])
+        if edge_inside(self.size, last, point, self.territories):
+            raise RuleError(ERROR_MESSAGES["Inside"])
+        self.path.append(point)
+
+    def _clear_draft(self) -> None:
+        self.pending_point = None
+        self.path.clear()
+
+    def cancel_turn(self) -> None:
+        if self.pending_point is not None:
+            del self.points[self.pending_point]
+        self._clear_draft()
+        self.message = ""
+
+    def _capture(self) -> None:
+        vertices = tuple(self.path)
+        status, captured = check_boundary(self.size, self.points, self.territories, vertices)
+        if status != "OK":
+            raise RuleError(ERROR_MESSAGES[status])
+
+        new = territory(self.size, self.turn, vertices)
+        captured_set = set(captured)
+        self.territories = [old for index, old in enumerate(self.territories)
+                            if index not in captured_set]
+        self.territories.append(new)
+        for point, color in self.points.items():
+            if color != self.turn and contains_point(self.size, new.mask, point):
+                self.points[point] = self.turn
+
+        self._clear_draft()
+        self.message = "Территория захвачена. Твой ход ещё раз."
+        self._check_game_end()
+
+    def _has_wall(self, color: str) -> bool:
+        points = {point for point, owner in self.points.items() if owner == color}
+        parents = {point: point for point in points}
+        diagonals: dict[Point, int] = {}
+
+        def root(point: Point) -> Point:
+            while parents[point] != point:
+                parents[point] = parents[parents[point]]
+                point = parents[point]
+            return point
+
+        cycle_rank = 0
+        for point in points:
+            x, y = point
+            for dx, dy in ((1, 0), (0, 1), (1, 1), (-1, 1)):
+                other = (x + dx, y + dy)
+                if other not in points or edge_inside(self.size, point, other, self.territories):
+                    continue
+                step = diagonal(point, other)
+                if step is not None:
+                    cell, direction = step
+                    # Две допустимые диагонали означают свободную клетку
+                    # с четырьмя углами своего цвета. Её можно обвести.
+                    if diagonals.get(cell) == -direction:
+                        return True
+                    diagonals[cell] = direction
+                first, second = root(point), root(other)
+                if first == second:
+                    cycle_rank += 1
+                else:
+                    parents[first] = second
+
+        own = [old for old in self.territories if old.color == color]
+        if cycle_rank > len(own):
+            return True
+
+        # Если размерность совпала, видимые стены образуют базис циклов.
+        # Общая сторона позволяет обвести две территории снаружи.
+        walls = set()
+        for old in own:
+            if not walls.isdisjoint(old.wall):
+                return True
+            walls.update(old.wall)
+        return False
+
+    def _check_game_end(self) -> None:
+        if len(self.points) < (self.size + 1) ** 2 or self._has_wall(self.turn):
+            return
+        other = opponent(self.turn)
+        if self._has_wall(other):
+            self.turn = other
+            self.message = "Ход передан сопернику: у предыдущего игрока нет доступных стен."
+        else:
+            self._finish("Доступных ходов больше нет.")
+
+    def _finish(self, message: str) -> None:
+        self.cancel_turn()
+        self.finish_offer = None
+        self.finished = True
+        self.message = message
+
+    def action(self, actor: str, name: str, point: Point | None = None) -> None:
+        if self.finished:
+            raise RuleError("Партия уже завершена.")
+        if name in ("click", "cancel"):
+            if actor != self.turn:
+                raise RuleError("Сейчас ход соперника.")
+            if name == "click" and point is not None:
+                self.click(point)
+            elif name == "cancel":
+                self.cancel_turn()
+            else:
+                raise RuleError("Укажи координаты точки.")
+        elif name == "offer":
+            if self.finish_offer is not None:
+                raise RuleError("Предложение завершить игру уже отправлено.")
+            self.finish_offer = actor
+        elif name in ("accept", "decline"):
+            if self.finish_offer != opponent(actor):
+                raise RuleError("На предложение отвечает второй игрок.")
+            if name == "accept":
+                self._finish("Партия завершена по согласию обоих игроков.")
+            else:
+                self.finish_offer = None
+        else:
+            raise RuleError("Неизвестное действие.")
+
+    def snapshot(self) -> dict:
+        # Маска хранит четверти клеток; счёт хранит половины клеток.
+        scores = {color: sum(old.mask.bit_count() for old in self.territories
+                            if old.color == color) // 2 for color in ("B", "R")}
+        winner = None
+        if self.finished:
+            winner = ("draw" if scores["B"] == scores["R"]
+                      else max(scores, key=scores.__getitem__))
+        return {
+            "size": self.size, "turn": self.turn, "points": [[*p, c] for p, c in self.points.items()],
+            "territories": [{"color": old.color, "vertices": old.vertices} for old in self.territories],
+            "path": self.path.copy(), "pending_point": self.pending_point,
+            "scores": scores, "finish_offer": self.finish_offer,
+            "finished": self.finished, "winner": winner, "message": self.message,
+        }

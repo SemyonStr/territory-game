@@ -1,0 +1,112 @@
+import unittest
+
+from game import Game, RuleError, opponent
+from judge import check_boundary, solve, territory
+from server import Rooms
+
+
+EXAMPLE = b"""4
+.RRBR
+RBBRR
+RBBR.
+RRRBB
+.BBB.
+3
+4 1 1 2 1 2 2 1 2
+3 3 3 3 4 4 3
+3 3 1 3 2 4 1
+9 1 0 2 0 3 1 4 1 3 2 2 3 1 3 0 2 0 1
+"""
+
+
+class BoundaryTest(unittest.TestCase):
+    def test_official_example_captures_one_and_three(self):
+        self.assertEqual(solve(EXAMPLE), "OK\n1 3\n")
+
+    def test_error_priority(self):
+        self.assertEqual(check_boundary(4, {}, [], ((0, 0), (1, 0), (2, 0)))[0],
+                         "Not neighbors")
+        points = {(0, 0): "R", (1, 0): "B"}
+        self.assertEqual(check_boundary(4, points, [], ((0, 0), (1, 0), (1, 1)))[0],
+                         "No point")
+
+    def test_distinct_vertices_can_self_intersect(self):
+        vertices = ((0, 0), (1, 1), (0, 1), (1, 0))
+        points = dict.fromkeys(vertices, "B")
+        self.assertEqual(check_boundary(4, points, [], vertices)[0], "Self-intersection")
+
+    def test_rotated_and_reversed_wall_is_duplicate(self):
+        vertices = ((0, 0), (1, 0), (1, 1))
+        old = territory(4, "B", vertices)
+        self.assertEqual(check_boundary(4, dict.fromkeys(vertices, "B"), [old],
+                                        ((1, 0), (0, 0), (1, 1)))[0], "Duplicate")
+
+    def test_a_diagonal_can_enter_a_territory_between_grid_points(self):
+        old = territory(4, "B", ((0, 0), (1, 0), (1, 1)))
+        candidate = ((0, 1), (1, 0), (1, 1))
+        self.assertEqual(check_boundary(4, dict.fromkeys(candidate, "B"), [old], candidate)[0], "Inside")
+
+
+class GameTest(unittest.TestCase):
+    def test_point_confirmation_and_cancellation(self):
+        game = Game(4)
+        game.click((0, 0))
+        self.assertEqual(game.turn, "B")
+        game.click((0, 0))
+        game.click((1, 0))
+        game.cancel_turn()
+        game.cancel_turn()
+        self.assertEqual(game.points, {(0, 0): "B"})
+        self.assertEqual(game.turn, "R")
+        game.click((1, 0))
+        game.click((1, 0))
+        self.assertEqual(game.points, {(0, 0): "B", (1, 0): "R"})
+        self.assertEqual(game.turn, "B")
+
+    def test_capture_supersedes_nested_walls_and_keeps_turn(self):
+        game = Game(4, first="R")
+        tokens = EXAMPLE.split()
+        game.points = {(x, y): chr(value) for y, row in enumerate(tokens[1:6])
+                       for x, value in enumerate(row) if value != ord(".")}
+        game.territories = [
+            territory(4, "B", ((1, 1), (2, 1), (2, 2), (1, 2))),
+            territory(4, "B", ((3, 3), (3, 4), (4, 3))),
+            territory(4, "R", ((3, 1), (3, 2), (4, 1))),
+        ]
+        boundary = ((1, 0), (2, 0), (3, 1), (4, 1), (3, 2), (2, 3), (1, 3), (0, 2), (0, 1))
+        for point in (*boundary, boundary[0]):
+            game.click(point)
+        self.assertEqual([area.vertices for area in game.territories],
+                         [((3, 3), (3, 4), (4, 3)), boundary])
+        self.assertEqual(game.points[(1, 2)], "R")
+        self.assertEqual(game.turn, "R")
+        self.assertEqual(game.snapshot()["scores"], {"B": 1, "R": 15})
+
+    def test_full_board_can_still_allow_walls(self):
+        game = Game(4)
+        game.points = dict.fromkeys(((x, y) for y in range(5) for x in range(5)), "B")
+        game._check_game_end()
+        self.assertFalse(game.finished)
+        wall = (tuple((x, 0) for x in range(5)) + tuple((4, y) for y in range(1, 5))
+                + tuple((x, 4) for x in range(3, -1, -1)) + tuple((0, y) for y in range(3, 0, -1)))
+        for point in (*wall, wall[0]):
+            game.click(point)
+        self.assertTrue(game.finished)
+        self.assertEqual(game.snapshot()["winner"], "B")
+
+
+class RoomTest(unittest.TestCase):
+    def test_second_player_joins_and_only_opponent_can_accept(self):
+        rooms = Rooms()
+        first = rooms.create({"size": 4, "mode": "network"})
+        self.assertEqual(rooms.available()["rooms"][0]["id"], first["id"])
+        room = rooms.access(first["id"])
+        second = rooms.join(room)
+        self.assertEqual(rooms.available()["rooms"], [])
+        self.assertEqual(second["seat"], opponent(first["seat"]))
+        rooms.action(room, first["seat"], {"action": "offer"})
+        with self.assertRaises(RuleError):
+            rooms.action(room, first["seat"], {"action": "accept"})
+        result = rooms.action(room, second["seat"], {"action": "accept"})
+        self.assertTrue(result["game"]["finished"])
+        self.assertEqual(result["game"]["winner"], "draw")
