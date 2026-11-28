@@ -81,8 +81,11 @@ function drawBoard() {
   board.setAttribute("viewBox", `-0.5 -0.5 ${size + 1} ${size + 1}`);
   board.dataset.active = String(Boolean(canPlay()));
 
-  for (const { vertices, color } of game?.territories ?? []) {
-    content.append(svgElement("polygon", { points: positionString(vertices), class: `territory-shape ${color}` }));
+  for (const { vertices, color, contours = [vertices] } of game?.territories ?? []) {
+    const outline = contours.map((contour) => `M ${positionString(contour)} Z`).join(" ");
+    content.append(svgElement("path", {
+      d: outline, "fill-rule": "evenodd", class: `territory-shape ${color}`,
+    }));
   }
   for (let i = 0; i <= size; i += 1) {
     content.append(svgElement("line", { x1: i, y1: 0, x2: i, y2: size, class: "grid-line" }));

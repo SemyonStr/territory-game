@@ -470,7 +470,7 @@ noscript { display: block; text-align: center; padding: 1rem; color: var(--ink);
     <ol class="rules-list">
       <li><strong>Поставь точку.</strong> Выбери свободное пересечение. Нажми «Завершить ход» или выбери ту же точку ещё раз, чтобы передать ход.</li>
       <li><strong>Построй стену.</strong> Соедини от трёх соседних точек своего цвета по сторонам или диагоналям. Вернись в начальную точку. Стена не должна пересекать саму себя или проходить внутри уже захваченной территории.</li>
-      <li><strong>Возьми территорию.</strong> Точки соперника внутри замкнутой границы переходят к тебе. Первый захват даёт ещё один ход. После дополнительного хода очередь переходит сопернику.</li>
+      <li><strong>Возьми территорию.</strong> Точки соперника внутри замкнутой границы переходят к тебе. Участки одного цвета с общей стороной или диагональным отрезком объединяются автоматически. Первый захват даёт ещё один ход. После дополнительного хода очередь переходит сопернику.</li>
       <li><strong>Набери больше очков.</strong> Целая клетка даёт 1 очко, половина — 0,5. Клетка с кладом даёт 5 очков, её половина — 2. При равном счёте объявляется ничья.</li>
     </ol>
     <p>Партия заканчивается, когда оба игрока согласны завершить её или на поле больше нет доступных ходов.</p>
@@ -709,6 +709,55 @@ class OfflineGame {
     this.path.push(point);
   }
 
+  static contours(wall) {
+    const graph = new Map();
+    for (const edge of [...wall].sort()) {
+      const [a, b] = edge.split("/");
+      if (!graph.has(a)) graph.set(a, new Set());
+      if (!graph.has(b)) graph.set(b, new Set());
+      graph.get(a).add(b);
+      graph.get(b).add(a);
+    }
+    const contours = [];
+    while (graph.size) {
+      const start = graph.keys().next().value;
+      let point = start;
+      const contour = [];
+      do {
+        contour.push(point.split(",").map(Number));
+        const next = [...graph.get(point)].sort()[0];
+        graph.get(point).delete(next);
+        graph.get(next).delete(point);
+        if (!graph.get(point).size) graph.delete(point);
+        if (!graph.get(next).size) graph.delete(next);
+        point = next;
+      } while (point !== start);
+      contours.push(contour);
+    }
+    return contours;
+  }
+
+  keepCapture(vertices, mask, wall) {
+    const color = this.turn;
+    const perimeter = new Set(wall);
+    let combinedMask = mask;
+    const remaining = [];
+    for (const old of this.territories) {
+      if ((old.mask & mask) === old.mask) continue;
+      if (old.color === color && [...old.wall].some((edge) => wall.has(edge))) {
+        combinedMask |= old.mask;
+        for (const edge of old.wall) {
+          if (!perimeter.delete(edge)) perimeter.add(edge);
+        }
+      } else {
+        remaining.push(old);
+      }
+    }
+    const contours = combinedMask === mask ? null : OfflineGame.contours(perimeter);
+    remaining.push({ color, vertices: contours ? contours[0] : vertices, mask: combinedMask, wall: perimeter, contours });
+    this.territories = remaining;
+  }
+
   capture() {
     const path = this.path;
     this.checkEdge(path.at(-1), path[0], path);
@@ -717,8 +766,7 @@ class OfflineGame {
       throw new ApiError("Такая стена уже построена.");
     }
     const mask = this.faceMask(path);
-    this.territories = this.territories.filter((old) => (old.mask & mask) !== old.mask);
-    this.territories.push({ color: this.turn, vertices: path, mask, wall });
+    this.keepCapture(path, mask, wall);
     for (const [key, color] of this.points) {
       if (color !== this.turn && this.insidePoint(mask, ...key.split(",").map(Number))) {
         this.points.set(key, this.turn);
@@ -761,16 +809,7 @@ class OfflineGame {
         else parents.set(first, second);
       }
     }
-    const own = this.territories.filter((area) => area.color === color);
-    if (cycles > own.length) return true;
-    const walls = new Set();
-    for (const { wall } of own) {
-      for (const edge of wall) {
-        if (walls.has(edge)) return true;
-        walls.add(edge);
-      }
-    }
-    return false;
+    return cycles > this.territories.filter((area) => area.color === color).length;
   }
 
   checkEnd() {
@@ -844,7 +883,8 @@ class OfflineGame {
       game: {
         size: this.size, turn: this.turn, points: [...this.points].map(([point, color]) => [...point.split(",").map(Number), color]),
         extra_turn: this.extra, turn_number: this.turnNumber, treasures: this.treasures,
-        territories: this.territories.map(({ color, vertices }) => ({ color, vertices })),
+        territories: this.territories.map(({ color, vertices, contours }) =>
+          contours ? { color, vertices, contours } : { color, vertices }),
         path: this.path.slice(), pending_point: this.pending === null ? null : this.pending.split(",").map(Number),
         scores, finish_offer: this.offer, finished: this.finished, winner, message: this.message,
       },
@@ -900,8 +940,11 @@ function drawBoard() {
     }
   }
   content.append(svgElement("rect", { width: size, height: size, class: "board-border" }));
-  for (const { vertices, color } of game?.territories ?? []) {
-    content.append(svgElement("polygon", { points: positionString(vertices), class: `territory-shape ${color}` }));
+  for (const { vertices, color, contours = [vertices] } of game?.territories ?? []) {
+    const outline = contours.map((contour) => `M ${positionString(contour)} Z`).join(" ");
+    content.append(svgElement("path", {
+      d: outline, "fill-rule": "evenodd", class: `territory-shape ${color}`,
+    }));
   }
   for (const [x, y] of game?.treasures ?? []) {
     const cx = x + .5;
