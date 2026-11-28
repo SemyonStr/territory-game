@@ -2,13 +2,15 @@
 
 import argparse
 import json
+import re
 import secrets
 from dataclasses import dataclass
 from http import HTTPStatus
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from game import Game, RuleError, opponent
 
@@ -19,6 +21,7 @@ STATIC_FILES = {
     "/app.js": ("app.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
 }
+ROOM_ID = re.compile(r"[0-9A-F]{6}")
 
 
 class RequestError(ValueError):
@@ -99,8 +102,9 @@ class Rooms:
 
 
 class GameServer(ThreadingHTTPServer):
-    def __init__(self, address: tuple[str, int]) -> None:
+    def __init__(self, address: tuple[str, int], access_key: str | None = None) -> None:
         self.rooms = Rooms()
+        self.access_key = access_key
         super().__init__(address, Handler)
 
 
@@ -112,6 +116,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type + "; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(data)
@@ -166,7 +171,10 @@ class Handler(BaseHTTPRequestHandler):
             raise RequestError(HTTPStatus.NOT_FOUND, "Действие не найдено.")
 
     def handle_request(self, method: str) -> None:
-        path = urlsplit(self.path).path
+        location = urlsplit(self.path)
+        path = location.path
+        if self.server.access_key is not None and not self.allow_invite(method, path, location.query):
+            return
         if method == "GET" and path in STATIC_FILES:
             filename, content_type = STATIC_FILES[path]
             self.reply(HTTPStatus.OK, (STATIC_DIRECTORY / filename).read_bytes(), content_type)
@@ -179,7 +187,47 @@ class Handler(BaseHTTPRequestHandler):
             status, data = error.status, {"error": str(error)}
         except RuleError as error:
             status, data = HTTPStatus.BAD_REQUEST, {"error": str(error)}
+        if data.get("waiting"):
+            invite = {"room": data["id"]}
+            if self.server.access_key:
+                invite["key"] = self.server.access_key
+            data["invite"] = "/?" + urlencode(invite)
         self.json_reply(status, data)
+
+    def allow_invite(self, method: str, path: str, query: str) -> bool:
+        key = self.server.access_key
+        if key is None:
+            return True
+        params = parse_qs(query)
+        provided = params.get("key", [""])[0]
+        if method == "GET" and path == "/" and secrets.compare_digest(provided.encode(), key.encode()):
+            cookie = SimpleCookie()
+            cookie["game_invite"] = key
+            cookie["game_invite"]["path"] = "/"
+            cookie["game_invite"]["httponly"] = True
+            cookie["game_invite"]["secure"] = True
+            cookie["game_invite"]["samesite"] = "Lax"
+            room = params.get("room", [""])[0]
+            destination = "/?" + urlencode({"room": room}) if ROOM_ID.fullmatch(room) else "/"
+            self.send_response(HTTPStatus.SEE_OTHER)
+            self.send_header("Location", destination)
+            self.send_header("Set-Cookie", cookie["game_invite"].OutputString())
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return False
+
+        cookie = SimpleCookie()
+        try:
+            cookie.load(self.headers.get("Cookie", ""))
+        except CookieError:
+            pass
+        invitation = cookie.get("game_invite")
+        if invitation and secrets.compare_digest(invitation.value.encode(), key.encode()):
+            return True
+        self.json_reply(HTTPStatus.FORBIDDEN, {"error": "Открой игру по ссылке-приглашению."})
+        return False
 
     def do_GET(self) -> None:
         self.handle_request("GET")
