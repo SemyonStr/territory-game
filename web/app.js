@@ -120,7 +120,7 @@ function render() {
   $("seat").textContent = network ? `Ты играешь за ${colorGenitive[state.seat]}` : "";
   $("turn").textContent = state.waiting ? "Ожидание игрока" : game.finished ? (
     game.winner === "draw" ? "Ничья" : `Победа ${colorGenitive[game.winner]}`
-  ) : `Ход ${colorGenitive[game.turn]}`;
+  ) : `${game.extra_turn ? "Дополнительный ход" : "Ход"} ${colorGenitive[game.turn]}`;
   $("turn").dataset.color = !state.waiting && !game.finished ? game.turn : "";
 
   let instruction = "Нажми на свободное пересечение или начни стену от своей точки.";
