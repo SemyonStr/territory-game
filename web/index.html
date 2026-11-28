@@ -312,7 +312,7 @@ noscript { display: block; text-align: center; padding: 1rem; color: var(--ink);
       </div>
       <nav class="navigation" aria-label="Меню игры">
         <button id="open-rules" class="nav-button"><svg class="icon" aria-hidden="true"><use href="#icon-book"></use></svg>Правила</button>
-        <button id="open-history" class="nav-button server-only"><svg class="icon" aria-hidden="true"><use href="#icon-record"></use></svg>История и рейтинг</button>
+        <button id="open-history" class="nav-button"><svg class="icon" aria-hidden="true"><use href="#icon-record"></use></svg>История и рейтинг</button>
         <button id="leave" class="nav-button return-button" hidden>К списку игр</button>
       </nav>
     </div>
@@ -358,7 +358,7 @@ noscript { display: block; text-align: center; padding: 1rem; color: var(--ink);
             <span class="turn-emblem" aria-hidden="true"><svg class="icon"><use href="#icon-mark"></use></svg></span>
             <div><h3 id="turn">Ожидание старта</h3><p id="seat" hidden></p></div>
           </div>
-          <p id="instruction">Поставь точку, замкни границу и возьми территорию.</p>
+          <p id="instruction" aria-live="polite">Поставь точку, замкни границу и возьми территорию.</p>
           <p id="extra-turn" class="extra-turn" hidden></p>
         </div>
       </section>
@@ -458,7 +458,7 @@ noscript { display: block; text-align: center; padding: 1rem; color: var(--ink);
         <h3>Открытые комнаты</h3>
         <div id="rooms"><p>Ищем комнаты…</p></div>
       </div>
-      <p class="offline-note" hidden>Сетевые комнаты, игра с компьютером и история доступны при запуске через сервер проекта.</p>
+      <p class="offline-note" hidden>Сетевые комнаты и игра с компьютером доступны при запуске через сервер проекта.</p>
     </div>
   </dialog>
 
@@ -481,12 +481,14 @@ noscript { display: block; text-align: center; padding: 1rem; color: var(--ink);
       <h2 id="history-title">История и рейтинг</h2>
       <form method="dialog"><button class="dialog-close" aria-label="Закрыть"><svg class="icon" aria-hidden="true"><use href="#icon-close"></use></svg></button></form>
     </div>
-    <h3>Сетевые партии</h3>
+    <h3>Завершённые партии</h3>
     <p id="history-status" role="status"></p>
     <div id="history-list"></div>
-    <h3>Рейтинг игроков</h3>
-    <p>Победа — 3 балла, ничья — 1.</p>
-    <ol id="ranking-list"></ol>
+    <section class="server-only">
+      <h3>Рейтинг сетевых игроков</h3>
+      <p>Победа — 3 балла, ничья — 1.</p>
+      <ol id="ranking-list"></ol>
+    </section>
   </dialog>
 
   <noscript>Включи JavaScript, чтобы начать партию.</noscript>
@@ -501,8 +503,12 @@ const defaultNames = { B: "Чёрные", R: "Красные" };
 const levels = { easy: "Простой", medium: "Средний", hard: "Максимальный" };
 const colorGenitive = { B: "чёрных", R: "красных" };
 const offline = location.protocol === "file:";
+const offlineHistoryKey = "territory-local-history";
+const noMoves = "Партия завершена автоматически. Доступных ходов больше нет.";
 document.body.classList.toggle("offline", offline);
 let offlineGame = null;
+let offlineMatches = [];
+let offlineStorageFailed = false;
 let state = null;
 let session = null;
 let requested = false;
@@ -512,6 +518,7 @@ let knownRooms = "";
 let clockEnds = null;
 let replay = null;
 let replayTimer = null;
+let beforeReplay = null;
 const roomParam = new URLSearchParams(location.search).get("room");
 let invitedRoom = /^[0-9A-F]{6}$/.test(roomParam ?? "") ? roomParam : null;
 
@@ -590,6 +597,7 @@ class OfflineGame {
     this.offer = null;
     this.finished = false;
     this.message = "";
+    this.frames = [];
     this.schedule();
   }
 
@@ -720,11 +728,7 @@ class OfflineGame {
     if (this.extra) {
       this.advance("Территория захвачена. Ход передан сопернику.");
     } else {
-      this.extra = true;
-      this.turnNumber++;
-      this.message = "Территория захвачена.";
-      this.checkEnd();
-      this.schedule();
+      this.advance("Территория захвачена.", true);
     }
   }
 
@@ -776,7 +780,7 @@ class OfflineGame {
       this.turn = other;
       this.extra = false;
       this.message = "Ход передан сопернику, у которого есть доступная стена.";
-    } else this.finish("Доступных ходов больше нет.");
+    } else this.finish(noMoves);
   }
 
   clearDraft(removePoint) {
@@ -789,9 +793,9 @@ class OfflineGame {
     this.deadline = this.seconds && !this.finished ? performance.now() + this.seconds * 1000 : null;
   }
 
-  advance(message = "") {
-    this.turn = OfflineGame.other(this.turn);
-    this.extra = false;
+  advance(message = "", bonus = false) {
+    if (!bonus) this.turn = OfflineGame.other(this.turn);
+    this.extra = bonus;
     this.turnNumber++;
     this.message = message;
     this.checkEnd();
@@ -839,8 +843,9 @@ class OfflineGame {
       mode: "local", seat: "local",
       game: {
         size: this.size, turn: this.turn, points: [...this.points].map(([point, color]) => [...point.split(",").map(Number), color]),
-        extra_turn: this.extra, turn_number: this.turnNumber, treasures: this.treasures, territories: this.territories,
-        path: this.path, pending_point: this.pending === null ? null : this.pending.split(",").map(Number),
+        extra_turn: this.extra, turn_number: this.turnNumber, treasures: this.treasures,
+        territories: this.territories.map(({ color, vertices }) => ({ color, vertices })),
+        path: this.path.slice(), pending_point: this.pending === null ? null : this.pending.split(",").map(Number),
         scores, finish_offer: this.offer, finished: this.finished, winner, message: this.message,
       },
     };
@@ -1006,6 +1011,7 @@ function render() {
   drawBoard();
   renderClock();
 
+  $("status-title").textContent = game?.finished ? "Итог партии" : "Активный ход";
   if (!state) {
     $("turn").textContent = "Ожидание старта";
     $("instruction").textContent = "Поставь точку, замкни границу и возьми территорию.";
@@ -1022,7 +1028,7 @@ function render() {
   $("extra-turn").textContent = "Дополнительный ход";
 
   let instruction = "Выбери свободное пересечение или начни стену от своей точки.";
-  if (replay) instruction = game.message || "Повтор сетевой партии.";
+  if (replay) instruction = game.message || "Повтор партии.";
   else if (state.waiting) instruction = "Отправь ссылку второму игроку.";
   else if (game.finished) instruction = game.message || "Партия завершена.";
   else if (game.message) instruction = game.message;
@@ -1097,7 +1103,7 @@ async function act(action, details = {}) {
   if (offlineGame) {
     $("feedback").textContent = "";
     if (offlineGame.tick()) {
-      $("feedback").textContent = "Время истекло. Ход передан сопернику.";
+      $("feedback").textContent = offlineGame.message;
     } else {
       try { offlineGame.act(action, details); } catch (error) { report(error); }
     }
@@ -1164,6 +1170,7 @@ function renderRooms(rooms) {
 function exitRoom() {
   stopReplay();
   replay = null;
+  beforeReplay = null;
   offlineGame = null;
   syncClock(null);
   session = null;
@@ -1282,10 +1289,44 @@ function scheduleReplay() {
   replayTimer = setInterval(() => showFrame(replay.index + 1), Number($("replay-speed").value));
 }
 
+function readOfflineHistory() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(offlineHistoryKey) ?? "[]");
+    if (Array.isArray(stored)) {
+      const matches = new Map(stored.map((match) => [match.id, match]));
+      for (const match of offlineMatches) matches.set(match.id, match);
+      return [...matches.values()].sort((a, b) => b.ended_at.localeCompare(a.ended_at));
+    }
+  } catch {
+    offlineStorageFailed = true;
+  }
+  return offlineMatches;
+}
+
+function saveOfflineMatch(game) {
+  const ended_at = new Date().toISOString();
+  offlineMatches = [{
+    id: ended_at + Math.random().toString(16).slice(2),
+    mode: "local", ended_at, black: defaultNames.B, red: defaultNames.R,
+    winner: game.winner, score_black: game.scores.B, score_red: game.scores.R,
+    frames: offlineGame.frames,
+  }, ...readOfflineHistory()];
+  try {
+    localStorage.setItem(offlineHistoryKey, JSON.stringify(offlineMatches));
+  } catch {
+    offlineStorageFailed = true;
+    $("feedback").textContent = "Браузер не сохранил партию на диск. Повтор доступен до закрытия страницы.";
+  }
+}
+
 async function openReplay(id) {
   $("history-status").textContent = "Загружаю повтор…";
   try {
-    replay = await api(`/history/${id}`);
+    const match = offline ? readOfflineHistory().find((item) => item.id === id) : await api(`/history/${id}`);
+    if (!match) throw new ApiError("Эта партия не найдена.");
+    beforeReplay = { state, clockEnds };
+    clockEnds = null;
+    replay = match;
     $("history").close();
     showFrame(0);
   } catch (error) {
@@ -1306,7 +1347,8 @@ function renderHistory({ matches, ranking }) {
     const players = document.createElement("strong");
     players.textContent = `${match.black} — ${match.red}`;
     const date = document.createElement("small");
-    date.textContent = new Date(match.ended_at).toLocaleString("ru-RU");
+    const mode = match.mode === "local" ? "На одном компьютере" : "По сети";
+    date.textContent = `${mode} · ${new Date(match.ended_at).toLocaleString("ru-RU")}`;
     const result = document.createElement("small");
     const winner = match.winner === "draw" ? "Ничья" : `Победа: ${match.winner === "B" ? match.black : match.red}`;
     result.textContent = `${winner} · ${(match.score_black / 2).toLocaleString("ru-RU")} : ${(match.score_red / 2).toLocaleString("ru-RU")}`;
@@ -1323,14 +1365,16 @@ function renderHistory({ matches, ranking }) {
     row.textContent = `${player.name} — ${player.points} б. (победы ${player.wins} · ничьи ${player.draws} · поражения ${player.losses})`;
     rankingList.append(row);
   }
-  $("history-status").textContent = matches.length ? "" : "Завершённых сетевых партий пока нет.";
+  $("history-status").textContent = offline && offlineStorageFailed
+    ? "Хранилище браузера недоступно. Показаны партии, доступные на этой странице."
+    : matches.length ? "" : "Завершённых партий пока нет.";
 }
 
 $("open-history").addEventListener("click", async () => {
   $("history-status").textContent = "Загружаю историю…";
   $("history").showModal();
   try {
-    renderHistory(await api("/history"));
+    renderHistory(offline ? { matches: readOfflineHistory(), ranking: [] } : await api("/history"));
   } catch (error) {
     $("history-status").textContent = error.message;
   }
@@ -1375,8 +1419,13 @@ for (const action of ["cancel", "offer", "accept", "decline"]) {
 }
 $("leave").addEventListener("click", async () => {
   if (replay) {
-    exitRoom();
+    stopReplay();
+    replay = null;
+    ({ state, clockEnds } = beforeReplay);
+    beforeReplay = null;
+    render();
     $("history").showModal();
+    poll();
     return;
   }
   if (offlineGame) {
@@ -1389,7 +1438,15 @@ $("leave").addEventListener("click", async () => {
   const { id, token } = session;
   requested = true;
   if (state.waiting || state.mode !== "network") {
-    try { await api(`/rooms/${id}/leave`, {}, token); } catch { /* A room can already be closed. */ }
+    try {
+      await api(`/rooms/${id}/leave`, {}, token);
+    } catch (error) {
+      if (error.status !== 404) {
+        requested = false;
+        report(error);
+        return;
+      }
+    }
   }
   requested = false;
   exitRoom();
@@ -1417,6 +1474,12 @@ async function pollLoop() {
 
 function updateOffline() {
   state = offlineGame.snapshot();
+  const game = state.game;
+  const last = offlineGame.frames.at(-1);
+  if (!last || last.turn_number !== game.turn_number || last.finished !== game.finished) {
+    offlineGame.frames.push(game);
+    if (game.finished) saveOfflineMatch(game);
+  }
   clockEnds = offlineGame.deadline;
   render();
 }
@@ -1437,8 +1500,8 @@ if (invitedRoom && !session && !offline) $("lobby").showModal();
 render();
 if (!offline) pollLoop();
 window.setInterval(() => {
-  if (offlineGame?.tick()) {
-    $("feedback").textContent = "Время истекло. Ход передан сопернику.";
+  if (!replay && offlineGame?.tick()) {
+    $("feedback").textContent = offlineGame.message;
     updateOffline();
   } else renderClock();
 }, 150);
