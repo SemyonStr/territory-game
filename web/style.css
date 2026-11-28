@@ -248,3 +248,28 @@ button:not(:disabled):active { transform: translateY(1px); }
   .side { padding-top: 0; }
   .panel { border-radius: 22px; }
 }
+
+#game-settings { margin-top: 14px; }
+#game-settings summary { cursor: pointer; }
+#game-settings .check-option { display: flex; align-items: center; gap: 8px; }
+#seconds, #player-name {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid #624b99;
+  background: #171133;
+  color: #f6f2ff;
+  font: inherit;
+}
+#clock { margin-top: 10px; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
+#replay-controls { margin-top: 16px; }
+.treasure { fill: #ffd473; stroke: #351f4a; stroke-width: .035; pointer-events: none; }
+#history { width: min(580px, calc(100% - 24px)); max-height: 85vh; margin: auto; color: inherit; }
+#history::backdrop { background: #100922b3; }
+.history-header { display: flex; justify-content: space-between; align-items: start; gap: 12px; }
+#history h3 { margin: 18px 0 6px; }
+#ranking-list { padding-left: 24px; }
+#ranking-list li { padding: 5px 0; overflow-wrap: anywhere; }
+.history-match { display: grid; gap: 4px; overflow-wrap: anywhere; }
+.score-label { min-width: 0; overflow-wrap: anywhere; }
