@@ -4,6 +4,7 @@ import platform
 import re
 import signal
 import subprocess
+import sys
 import unittest
 from contextlib import contextmanager
 from http.cookiejar import CookieJar
@@ -40,9 +41,11 @@ def launch(mode):
     if os.name == "nt":
         command = [os.environ["COMSPEC"], "/d", "/c", "start-windows.bat"]
     else:
-        command = ["bash", "./start-mac.command"]
+        command = ["/bin/bash", "-x", "./start-mac.command"]
+    env = dict(os.environ)
+    env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
     with subprocess.Popen(
-        [*command, "--mode", mode, "--no-browser"], cwd=ROOT,
+        [*command, "--mode", mode, "--no-browser"], cwd=ROOT, env=env,
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         encoding="utf-8", errors="replace", start_new_session=os.name != "nt",
     ) as process:
