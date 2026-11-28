@@ -1,5 +1,8 @@
 import unittest
 
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
 from game import Game, RuleError, opponent
 from judge import check_boundary, solve, territory
 from server import Rooms
@@ -139,7 +142,9 @@ class GameTest(unittest.TestCase):
 
 class RoomTest(unittest.TestCase):
     def test_second_player_joins_and_only_opponent_can_accept(self):
-        rooms = Rooms()
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        rooms = Rooms(Path(folder.name) / "history.sqlite3")
         first = rooms.create({"size": 4, "mode": "network"})
         self.assertEqual(rooms.available()["rooms"][0]["id"], first["id"])
         room = rooms.access(first["id"])

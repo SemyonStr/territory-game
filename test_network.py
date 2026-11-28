@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from http.cookiejar import CookieJar
 from pathlib import Path
 from queue import Empty, Queue
+from tempfile import TemporaryDirectory
 from threading import Thread
 from time import monotonic, sleep
 from unittest.mock import patch
@@ -46,34 +47,36 @@ def launch(mode):
         command = ["/bin/bash", "./start-mac.command"]
     env = dict(os.environ)
     env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
-    with subprocess.Popen(
-        [*command, "--mode", mode, "--no-browser"], cwd=ROOT, env=env,
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        encoding="utf-8", errors="replace", start_new_session=os.name != "nt",
-    ) as process:
-        lines = Queue()
+    with TemporaryDirectory() as folder:
+        env["TERRITORY_HISTORY_PATH"] = str(Path(folder) / "history.sqlite3")
+        with subprocess.Popen(
+            [*command, "--mode", mode, "--no-browser"], cwd=ROOT, env=env,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            encoding="utf-8", errors="replace", start_new_session=os.name != "nt",
+        ) as process:
+            lines = Queue()
 
-        def read_output():
-            for line in process.stdout:
-                lines.put(line.strip())
-            lines.put(None)
+            def read_output():
+                for line in process.stdout:
+                    lines.put(line.strip())
+                lines.put(None)
 
-        reader = Thread(target=read_output, daemon=True)
-        reader.start()
-        try:
-            yield lines
-        finally:
-            if process.poll() is None:
-                if os.name == "nt":
-                    subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-                else:
-                    os.killpg(process.pid, signal.SIGINT)
-                try:
-                    process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-            reader.join(timeout=3)
+            reader = Thread(target=read_output, daemon=True)
+            reader.start()
+            try:
+                yield lines
+            finally:
+                if process.poll() is None:
+                    if os.name == "nt":
+                        subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                    else:
+                        os.killpg(process.pid, signal.SIGINT)
+                    try:
+                        process.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                reader.join(timeout=3)
 
 
 def wait_for_url(lines, pattern, timeout=15):

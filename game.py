@@ -1,4 +1,6 @@
-"""Правила партии для обоих режимов игры."""
+"""Правила партии для игроков и компьютерных стратегий."""
+
+from collections.abc import Iterable
 
 from judge import (Point, Territory, check_boundary, contains_point, diagonal,
                    edge_inside, neighbors, territory)
@@ -23,11 +25,13 @@ ERROR_MESSAGES = {
 
 
 class Game:
-    def __init__(self, size: int, first: str = "B") -> None:
+    def __init__(self, size: int, first: str = "B", treasures: Iterable[Point] = ()) -> None:
         if type(size) is not int or not 4 <= size <= 20:
             raise RuleError("Размер поля должен быть от 4 до 20.")
         self.size = size
         self.turn = first
+        self.turn_number = 1
+        self.treasures = frozenset(treasures)
         self.extra_turn = False
         self.points: dict[Point, str] = {}
         self.territories: list[Territory] = []
@@ -53,6 +57,7 @@ class Game:
         if point == self.path[0]:
             if len(self.path) == 1 and self.pending_point == point:
                 self._clear_draft()
+                self.turn_number += 1
                 self._pass_turn()
                 self.message = ""
                 self._check_game_end()
@@ -109,6 +114,7 @@ class Game:
                 self.points[point] = self.turn
 
         self._clear_draft()
+        self.turn_number += 1
         if self.extra_turn:
             self._pass_turn()
             self.message = "Территория захвачена. Ход передан сопернику."
@@ -172,6 +178,13 @@ class Game:
         else:
             self._finish("Доступных ходов больше нет.")
 
+    def skip_turn(self, message: str) -> None:
+        self.cancel_turn()
+        self.turn_number += 1
+        self._pass_turn()
+        self.message = message
+        self._check_game_end()
+
     def _finish(self, message: str) -> None:
         self.cancel_turn()
         self.finish_offer = None
@@ -205,17 +218,31 @@ class Game:
         else:
             raise RuleError("Неизвестное действие.")
 
+    def score_mask(self, mask: int) -> int:
+        # В API одно очко равно двум единицам. Объединяем обе половины
+        # клада одного владельца до оценки целой клетки.
+        score = mask.bit_count() // 2
+        for x, y in self.treasures:
+            parts = ((mask >> (4 * (y * self.size + x))) & 15).bit_count()
+            score += (0, 0, 3, 3, 8)[parts]
+        return score
+
+    def scores(self) -> dict[str, int]:
+        masks = {"B": 0, "R": 0}
+        for area in self.territories:
+            masks[area.color] |= area.mask
+        return {color: self.score_mask(mask) for color, mask in masks.items()}
+
     def snapshot(self) -> dict:
-        # Маска хранит четверти клеток; счёт хранит половины клеток.
-        scores = {color: sum(old.mask.bit_count() for old in self.territories
-                            if old.color == color) // 2 for color in ("B", "R")}
+        scores = self.scores()
         winner = None
         if self.finished:
             winner = ("draw" if scores["B"] == scores["R"]
                       else max(scores, key=scores.__getitem__))
         return {
             "size": self.size, "turn": self.turn, "points": [[*p, c] for p, c in self.points.items()],
-            "extra_turn": self.extra_turn,
+            "extra_turn": self.extra_turn, "turn_number": self.turn_number,
+            "treasures": sorted(self.treasures),
             "territories": [{"color": old.color, "vertices": old.vertices} for old in self.territories],
             "path": self.path.copy(), "pending_point": self.pending_point,
             "scores": scores, "finish_offer": self.finish_offer,

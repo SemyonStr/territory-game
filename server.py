@@ -2,18 +2,24 @@
 
 import argparse
 import json
+import os
 import re
 import secrets
-from dataclasses import dataclass
+import sqlite3
+from dataclasses import dataclass, field
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from socketserver import TCPServer
 from threading import Lock
+from time import monotonic
 from urllib.parse import parse_qs, urlencode, urlsplit
+from uuid import uuid4
 
+from bot import LEVELS, choose_move, play_move
 from game import Game, RuleError, opponent
+from match_history import MatchHistory
 
 
 STATIC_DIRECTORY = Path(__file__).resolve().parent / "web"
@@ -31,27 +37,66 @@ class RequestError(ValueError):
         self.status = status
 
 
+DEMO_SPEEDS = (250, 600, 1200, 2400)
+
+
+def player_name(body: dict, seat: str) -> str:
+    name = body.get("player_name", "")
+    if not isinstance(name, str) or len(name) > 24:
+        raise RuleError("Имя игрока должно содержать до 24 символов.")
+    return " ".join(name.split()) or ("Чёрные" if seat == "B" else "Красные")
+
+
+def difficulty(value: str) -> str:
+    if value not in LEVELS:
+        raise RuleError("Выбери один из трёх уровней компьютера.")
+    return value
+
+
 @dataclass
 class Room:
     id: str
     mode: str
     game: Game
     seats: dict[str, str]
+    seconds: int = 0
     version: int = 0
+    deadline: float | None = None
+    bot_due: float = 0
+    bots: dict[str, str] = field(default_factory=dict)
+    speed: int = 600
+    names: dict[str, str] = field(default_factory=dict)
+    frames: list[dict] = field(default_factory=list)
+    match_id: str = field(default_factory=lambda: uuid4().hex)
+    saved: bool = False
 
     @property
     def waiting(self) -> bool:
         return self.mode == "network" and len(self.seats) == 1
 
+    def schedule_turn(self) -> None:
+        now = monotonic()
+        self.deadline = now + self.seconds if self.seconds and not self.game.finished else None
+        self.bot_due = now + self.speed / 1000
+
     def response(self, seat: str) -> dict:
+        remaining = (max(0, round((self.deadline - monotonic()) * 1000))
+                     if self.deadline is not None else None)
         return {"id": self.id, "mode": self.mode, "seat": seat,
-                "waiting": self.waiting, "version": self.version, "game": self.game.snapshot()}
+                "waiting": self.waiting, "version": self.version, "game": self.game.snapshot(),
+                "remaining_ms": remaining, "bots": self.bots.copy(), "speed": self.speed,
+                "names": self.names.copy()}
 
 
 class Rooms:
-    def __init__(self) -> None:
+    def __init__(self, history_path: Path | None = None) -> None:
         self.rooms: dict[str, Room] = {}
         self.lock = Lock()
+        path = history_path if history_path is not None else Path(os.getenv(
+            "TERRITORY_HISTORY_PATH",
+            str(STATIC_DIRECTORY.parent / "match-history.sqlite3"),
+        ))
+        self.history = MatchHistory(path)
 
     def available(self) -> dict:
         return {"rooms": [{"id": room.id, "size": room.game.size}
@@ -59,15 +104,36 @@ class Rooms:
 
     def create(self, body: dict) -> dict:
         mode = body.get("mode")
-        if mode not in ("local", "network"):
+        if mode not in ("local", "network", "bot", "demo"):
             raise RuleError("Укажи режим игры.")
+        seconds = body.get("seconds", 0)
+        if type(seconds) is not int or not 0 <= seconds <= 300:
+            raise RuleError("Выбери время на ход от 1 до 300 секунд или отключи таймер.")
+        with_treasures = body.get("treasures", False)
+        if type(with_treasures) is not bool:
+            raise RuleError("Укажи, включены ли клады.")
         game = Game(body.get("size"))
+        if with_treasures:
+            cells = [(x, y) for y in range(game.size) for x in range(game.size)]
+            game.treasures = frozenset(secrets.SystemRandom().sample(cells, max(1, len(cells) // 10)))
+
         room_id = secrets.token_hex(3).upper()
         while room_id in self.rooms:
             room_id = secrets.token_hex(3).upper()
         token = secrets.token_urlsafe(24)
-        seat = "local" if mode == "local" else secrets.choice(("B", "R"))
-        room = Room(room_id, mode, game, {token: seat})
+        seat = {"local": "local", "demo": "spectator", "bot": "B"}.get(mode)
+        if mode == "network":
+            seat = secrets.choice(("B", "R"))
+        room = Room(room_id, mode, game, {token: seat}, seconds=seconds)
+        if mode == "network":
+            room.names[seat] = player_name(body, seat)
+        if mode in ("bot", "demo"):
+            room.bots["R"] = difficulty(body.get("red_level", "medium"))
+        if mode == "demo":
+            room.bots["B"] = difficulty(body.get("black_level", "hard"))
+            room.speed = self.demo_speed(body)
+        if not room.waiting:
+            room.schedule_turn()
         self.rooms[room_id] = room
         return {**room.response(seat), "token": token}
 
@@ -77,36 +143,114 @@ class Rooms:
             raise RequestError(HTTPStatus.NOT_FOUND, "Комната не найдена.")
         return room
 
-    def join(self, room: Room) -> dict:
+    def join(self, room: Room, body: dict | None = None) -> dict:
         if not room.waiting:
             raise RequestError(HTTPStatus.CONFLICT, "В этой комнате уже два игрока.")
         token = secrets.token_urlsafe(24)
         seat = opponent(next(iter(room.seats.values())))
+        name = player_name(body or {}, seat)
+        if name.casefold() == next(iter(room.names.values())).casefold():
+            raise RuleError("Это имя уже используется в комнате. Выбери другое.")
+        room.names[seat] = name
         room.seats[token] = seat
+        room.frames.append(room.game.snapshot())
+        room.schedule_turn()
         room.version += 1
         return {**room.response(seat), "token": token}
+
+    def save_finished(self, room: Room) -> None:
+        if room.mode == "network" and room.game.finished and not room.saved:
+            try:
+                self.history.save(room.match_id, room.names, room.frames)
+            except sqlite3.Error as error:
+                raise RequestError(HTTPStatus.SERVICE_UNAVAILABLE,
+                                   "История временно недоступна. Попробуй ещё раз.") from error
+            room.saved = True
+
+    def record_turn(self, room: Room) -> None:
+        if room.mode == "network":
+            room.frames.append(room.game.snapshot())
+        room.schedule_turn()
+        self.save_finished(room)
+
+    def expire(self, room: Room) -> None:
+        if room.deadline is not None and monotonic() >= room.deadline:
+            room.game.skip_turn("Время истекло. Ход передан сопернику.")
+            room.version += 1
+            self.record_turn(room)
+
+    def progress(self, room: Room) -> None:
+        self.expire(room)
+        self.save_finished(room)
+        game = room.game
+        if game.finished or game.turn not in room.bots or monotonic() < room.bot_due:
+            return
+        move = choose_move(game, room.bots[game.turn])
+        if move is not None:
+            play_move(game, move)
+        else:
+            game.skip_turn("У компьютера нет доступного хода.")
+        room.version += 1
+        self.record_turn(room)
+
+    @staticmethod
+    def demo_speed(body: dict) -> int:
+        speed = body.get("speed", 600)
+        if type(speed) is not int or speed not in DEMO_SPEEDS:
+            raise RuleError("Выбери скорость демонстрации.")
+        return speed
 
     def action(self, room: Room, seat: str, body: dict) -> dict:
         if room.waiting:
             raise RequestError(HTTPStatus.CONFLICT, "Подожди второго игрока.")
+        self.expire(room)
+        self.save_finished(room)
+        game = room.game
         name = body.get("action")
-        actor = seat
-        if seat == "local":
-            actor = room.game.turn
-            if name in ("accept", "decline") and room.game.finish_offer is not None:
-                actor = opponent(room.game.finish_offer)
-
-        point = (body.get("x"), body.get("y")) if name == "click" else None
-        room.game.action(actor, name, point)
+        if name == "difficulty" and room.mode in ("bot", "demo"):
+            color = body.get("color", "R")
+            if color not in tuple(room.bots):
+                raise RuleError("Выбери цвет компьютера.")
+            room.bots[color] = difficulty(body.get("level"))
+        elif name == "speed" and room.mode == "demo":
+            room.speed = self.demo_speed(body)
+            room.bot_due = monotonic() + room.speed / 1000
+        else:
+            if seat == "spectator":
+                raise RuleError("В этом режиме ходят компьютеры.")
+            actor = seat if seat != "local" else game.turn
+            if seat == "local" and name in ("accept", "decline") and game.finish_offer is not None:
+                actor = opponent(game.finish_offer)
+            if name in ("click", "cancel") and body.get("turn", game.turn_number) != game.turn_number:
+                raise RequestError(HTTPStatus.CONFLICT, "Этот ход уже завершён.")
+            point = (body.get("x"), body.get("y")) if name == "click" else None
+            before = game.turn_number
+            game.action(actor, name, point)
+            if name == "offer" and room.mode == "bot":
+                game.action(opponent(actor), "accept")
+            room.version += 1
+            if game.turn_number != before or game.finished:
+                self.record_turn(room)
+            return room.response(seat)
         room.version += 1
         return room.response(seat)
 
 
 class GameServer(ThreadingHTTPServer):
-    def __init__(self, address: tuple[str, int], access_key: str | None = None) -> None:
-        self.rooms = Rooms()
+    def __init__(self, address: tuple[str, int], access_key: str | None = None,
+                 history_path: Path | None = None) -> None:
+        self.rooms = Rooms(history_path)
         self.access_key = access_key
         super().__init__(address, Handler)
+
+    def service_actions(self) -> None:
+        with self.rooms.lock:
+            for room in self.rooms.rooms.values():
+                try:
+                    self.rooms.expire(room)
+                except RequestError:
+                    # При следующем запросе комнаты сервер повторит запись партии.
+                    pass
 
     def server_bind(self) -> None:
         # Reverse DNS в HTTPServer может задержать запуск. Для игры достаточно IPv4-адреса.
@@ -151,6 +295,19 @@ class Handler(BaseHTTPRequestHandler):
     def route(self, method: str, path: str, body: dict) -> tuple[int, dict]:
         rooms = self.server.rooms
         parts = path.strip("/").split("/")
+        if method == "GET" and parts[:2] == ["api", "history"]:
+            try:
+                if len(parts) == 2:
+                    return HTTPStatus.OK, rooms.history.listing()
+                if len(parts) == 3 and re.fullmatch(r"[a-f0-9]{32}", parts[2]):
+                    match = rooms.history.replay(parts[2])
+                    if match is not None:
+                        return HTTPStatus.OK, match
+            except sqlite3.Error as error:
+                raise RequestError(HTTPStatus.SERVICE_UNAVAILABLE,
+                                   "История временно недоступна.") from error
+            raise RequestError(HTTPStatus.NOT_FOUND, "Эта партия не найдена.")
+
         with rooms.lock:
             if parts == ["api", "rooms"]:
                 if method == "GET":
@@ -162,16 +319,17 @@ class Handler(BaseHTTPRequestHandler):
             room = rooms.access(parts[2])
             endpoint = parts[3] if len(parts) == 4 else ""
             if method == "POST" and endpoint == "join":
-                return HTTPStatus.OK, rooms.join(room)
+                return HTTPStatus.OK, rooms.join(room, body)
             seat = room.seats.get(self.token())
             if seat is None:
                 raise RequestError(HTTPStatus.FORBIDDEN, "Подключись к комнате, чтобы играть.")
             if method == "GET" and not endpoint:
+                rooms.progress(room)
                 return HTTPStatus.OK, room.response(seat)
             if method == "POST" and endpoint == "action":
                 return HTTPStatus.OK, rooms.action(room, seat, body)
             if method == "POST" and endpoint == "leave":
-                if room.waiting or room.mode == "local":
+                if room.waiting or room.mode != "network":
                     del rooms.rooms[room.id]
                 return HTTPStatus.OK, {"left": True}
             raise RequestError(HTTPStatus.NOT_FOUND, "Действие не найдено.")
