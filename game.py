@@ -6,6 +6,9 @@ from judge import (Point, Territory, check_boundary, contains_point, diagonal,
                    edge_inside, neighbors, territory)
 
 
+NO_MOVES = "Партия завершена автоматически. Доступных ходов больше нет."
+
+
 class RuleError(ValueError):
     pass
 
@@ -57,10 +60,7 @@ class Game:
         if point == self.path[0]:
             if len(self.path) == 1 and self.pending_point == point:
                 self._clear_draft()
-                self.turn_number += 1
-                self._pass_turn()
-                self.message = ""
-                self._check_game_end()
+                self._complete_turn()
                 return
             if len(self.path) < 3:
                 raise RuleError("Замкни стену через три или больше точек.")
@@ -114,14 +114,10 @@ class Game:
                 self.points[point] = self.turn
 
         self._clear_draft()
-        self.turn_number += 1
         if self.extra_turn:
-            self._pass_turn()
-            self.message = "Территория захвачена. Ход передан сопернику."
+            self._complete_turn("Территория захвачена. Ход передан сопернику.")
         else:
-            self.extra_turn = True
-            self.message = "Территория захвачена. Один дополнительный ход."
-        self._check_game_end()
+            self._complete_turn("Территория захвачена. Один дополнительный ход.", bonus=True)
 
     def _has_wall(self, color: str) -> bool:
         points = {point for point, owner in self.points.items() if owner == color}
@@ -176,14 +172,20 @@ class Game:
             self._pass_turn()
             self.message = "Ход передан сопернику: у предыдущего игрока нет доступных стен."
         else:
-            self._finish("Доступных ходов больше нет.")
+            self._finish(NO_MOVES)
+
+    def _complete_turn(self, message: str = "", *, bonus: bool = False) -> None:
+        self.turn_number += 1
+        if bonus:
+            self.extra_turn = True
+        else:
+            self._pass_turn()
+        self.message = message
+        self._check_game_end()
 
     def skip_turn(self, message: str) -> None:
         self.cancel_turn()
-        self.turn_number += 1
-        self._pass_turn()
-        self.message = message
-        self._check_game_end()
+        self._complete_turn(message)
 
     def _finish(self, message: str) -> None:
         self.cancel_turn()

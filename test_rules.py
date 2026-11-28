@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from game import Game, RuleError, opponent
+from game import Game, NO_MOVES, RuleError, opponent
 from judge import check_boundary, solve, territory
 from server import Rooms
 
@@ -127,6 +127,32 @@ class GameTest(unittest.TestCase):
         self.assertEqual(game.turn, "R")
         self.assertFalse(game.extra_turn)
 
+    def test_last_confirmed_point_ends_game_when_both_players_are_blocked(self):
+        game = Game(4)
+        game.points = {(x, y): "B" if x % 2 == 0 else "R"
+                       for x in range(5) for y in range(5) if (x, y) != (4, 4)}
+        game.click((4, 4))
+        self.assertFalse(game.finished)
+        game.click((4, 4))
+        result = game.snapshot()
+        self.assertTrue(result["finished"])
+        self.assertEqual(result["winner"], "draw")
+        self.assertEqual(result["message"], NO_MOVES)
+        self.assertEqual(len(game.points), 25)
+        with self.assertRaisesRegex(RuleError, "уже завершена"):
+            game.action("R", "click", (0, 0))
+
+    def test_full_board_skips_a_player_without_a_wall(self):
+        game = Game(4)
+        game.points = {(x, y): "B" if x == 0 else "R"
+                       for x in range(5) for y in range(5) if (x, y) != (4, 4)}
+        game.turn = "R"
+        game.click((4, 4))
+        game.click((4, 4))
+        self.assertFalse(game.finished)
+        self.assertEqual(game.turn, "R")
+        self.assertIn("нет доступных стен", game.message)
+
     def test_full_board_can_still_allow_walls(self):
         game = Game(4)
         game.points = dict.fromkeys(((x, y) for y in range(5) for x in range(5)), "B")
@@ -138,6 +164,7 @@ class GameTest(unittest.TestCase):
             game.click(point)
         self.assertTrue(game.finished)
         self.assertEqual(game.snapshot()["winner"], "B")
+        self.assertEqual(game.message, NO_MOVES)
 
 
 class RoomTest(unittest.TestCase):

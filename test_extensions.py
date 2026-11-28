@@ -1,11 +1,13 @@
+import sqlite3
 import unittest
+from contextlib import closing
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from bot import choose_move, play_move
-from game import Game
+from game import Game, NO_MOVES
 from judge import territory
 from server import RequestError, Rooms
 
@@ -104,6 +106,43 @@ class ExtensionTest(unittest.TestCase):
         self.assertEqual(frames[1]["points"], [[0, 0, "B"]])
         self.assertTrue(frames[-2]["extra_turn"])
         self.assertEqual(frames[-1]["winner"], "B")
+
+    def test_local_auto_finish_is_saved_once_and_replay_includes_the_final_point(self):
+        first = self.rooms.create({"size": 4, "mode": "local"})
+        room = self.rooms.access(first["id"])
+        self.assertEqual(room.frames[0]["points"], [])
+        room.game.points = {(x, y): "B" if x % 2 == 0 else "R"
+                            for x in range(5) for y in range(5) if (x, y) != (4, 4)}
+        for _ in range(2):
+            result = self.rooms.action(room, "local", {"action": "click", "x": 4, "y": 4})
+        self.assertEqual(result["game"]["message"], NO_MOVES)
+        self.rooms.progress(room)
+        history = Rooms(self.path).history
+        saved = history.listing()
+        self.assertEqual(saved["ranking"], [])
+        self.assertEqual(len(saved["matches"]), 1)
+        self.assertEqual(saved["matches"][0]["mode"], "local")
+        replay = history.replay(saved["matches"][0]["id"])
+        self.assertEqual(replay["black"], "Чёрные")
+        self.assertEqual(replay["frames"][-1]["points"][-1], [4, 4, "B"])
+        self.assertEqual(replay["frames"][-1]["message"], NO_MOVES)
+
+    def test_old_matches_remain_network_matches_after_schema_upgrade(self):
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            connection.execute("""
+                CREATE TABLE matches (
+                    id TEXT PRIMARY KEY, ended_at TEXT NOT NULL,
+                    black TEXT NOT NULL, red TEXT NOT NULL, winner TEXT NOT NULL,
+                    score_black INTEGER NOT NULL, score_red INTEGER NOT NULL, frames TEXT NOT NULL
+                )
+            """)
+            connection.execute("INSERT INTO matches VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                               ("old", "2026-11-28", "Саша", "Лена", "B", 2, 0, "[]"))
+        history = self.rooms.history.listing()
+        self.assertEqual(history["matches"][0]["mode"], "network")
+        self.assertEqual(history["ranking"][0]["name"], "Саша")
+        self.assertEqual(history["ranking"][0]["points"], 3)
+        self.assertEqual(self.rooms.history.replay("old")["frames"], [])
 
     def test_change_difficulty_and_demo_speed(self):
         first = self.rooms.create({"size": 4, "mode": "bot", "red_level": "easy"})

@@ -38,6 +38,7 @@ class RequestError(ValueError):
 
 
 DEMO_SPEEDS = (250, 600, 1200, 2400)
+HISTORY_MODES = ("local", "network")
 
 
 def player_name(body: dict, seat: str) -> str:
@@ -127,6 +128,9 @@ class Rooms:
         room = Room(room_id, mode, game, {token: seat}, seconds=seconds)
         if mode == "network":
             room.names[seat] = player_name(body, seat)
+        if mode == "local":
+            room.names = {"B": player_name({}, "B"), "R": player_name({}, "R")}
+            room.frames.append(game.snapshot())
         if mode in ("bot", "demo"):
             room.bots["R"] = difficulty(body.get("red_level", "medium"))
         if mode == "demo":
@@ -159,16 +163,16 @@ class Rooms:
         return {**room.response(seat), "token": token}
 
     def save_finished(self, room: Room) -> None:
-        if room.mode == "network" and room.game.finished and not room.saved:
+        if room.mode in HISTORY_MODES and room.game.finished and not room.saved:
             try:
-                self.history.save(room.match_id, room.names, room.frames)
+                self.history.save(room.match_id, room.mode, room.names, room.frames)
             except sqlite3.Error as error:
                 raise RequestError(HTTPStatus.SERVICE_UNAVAILABLE,
                                    "История временно недоступна. Попробуй ещё раз.") from error
             room.saved = True
 
     def record_turn(self, room: Room) -> None:
-        if room.mode == "network":
+        if room.mode in HISTORY_MODES:
             room.frames.append(room.game.snapshot())
         room.schedule_turn()
         self.save_finished(room)
@@ -330,6 +334,7 @@ class Handler(BaseHTTPRequestHandler):
                 return HTTPStatus.OK, rooms.action(room, seat, body)
             if method == "POST" and endpoint == "leave":
                 if room.waiting or room.mode != "network":
+                    rooms.save_finished(room)
                     del rooms.rooms[room.id]
                 return HTTPStatus.OK, {"left": True}
             raise RequestError(HTTPStatus.NOT_FOUND, "Действие не найдено.")
