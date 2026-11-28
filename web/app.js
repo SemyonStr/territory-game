@@ -12,6 +12,8 @@ let requested = false;
 let polling = false;
 let cursor = [0, 0];
 let knownRooms = "";
+const roomParam = new URLSearchParams(location.search).get("room");
+let invitedRoom = /^[0-9A-F]{6}$/.test(roomParam ?? "") ? roomParam : null;
 
 for (let size = 4; size <= 20; size += 1) {
   $("size").add(new Option(`${size} × ${size}`, String(size), false, size === 8));
@@ -32,10 +34,17 @@ async function api(path, body, token) {
     headers["Content-Type"] = "application/json";
     options.body = JSON.stringify(body);
   }
-  const response = await fetch(`/api${path}`, options);
-  const data = await response.json();
-  if (!response.ok) throw new ApiError(data.error || "Произошла ошибка.", response.status);
-  return data;
+  const controller = new AbortController();
+  options.signal = controller.signal;
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  try {
+    const response = await fetch(`/api${path}`, options);
+    const data = await response.json();
+    if (!response.ok) throw new ApiError(data.error || "Произошла ошибка.", response.status);
+    return data;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 function report(error) {
@@ -98,6 +107,9 @@ function render() {
   $("lobby").hidden = Boolean(state);
   $("match").hidden = !state;
   $("leave").hidden = !state;
+  $("join-invite").hidden = !invitedRoom || Boolean(session);
+  $("join-invite").disabled = requested;
+  $("join-invite").textContent = invitedRoom ? `Войти в комнату ${invitedRoom}` : "";
   $("board-caption").hidden = Boolean(state && !state.waiting);
   $("board-caption").textContent = state?.waiting ? "Ждём второго игрока" : "Выбери режим игры";
   drawBoard();
@@ -109,16 +121,23 @@ function render() {
   $("turn").textContent = state.waiting ? "Ожидание игрока" : game.finished ? (
     game.winner === "draw" ? "Ничья" : `Победа ${colorGenitive[game.winner]}`
   ) : `Ход ${colorGenitive[game.turn]}`;
+  $("turn").dataset.color = !state.waiting && !game.finished ? game.turn : "";
 
   let instruction = "Нажми на свободное пересечение или начни стену от своей точки.";
-  if (state.waiting) instruction = "На другом компьютере открой эту игру и выбери комнату в списке.";
+  if (state.waiting) instruction = "Отправь ссылку второму игроку.";
   else if (game.message) instruction = game.message;
   else if (!canPlay()) instruction = "Дождись хода соперника.";
   else if (game.path.length === 1 && game.pending_point) instruction = "Нажми на точку ещё раз для передачи хода или выбери соседнюю точку своего цвета.";
   else if (game.path.length) instruction = "Выбирай соседние точки своего цвета. Чтобы замкнуть стену, нажми на начальную точку.";
   $("instruction").textContent = instruction;
+  $("invite").hidden = !state.invite;
+  if (state.invite) $("invite-url").value = new URL(state.invite, location.origin).href;
   $("score-black").textContent = (game.scores.B / 2).toLocaleString("ru-RU");
   $("score-red").textContent = (game.scores.R / 2).toLocaleString("ru-RU");
+  const totalScore = game.scores.B + game.scores.R;
+  const blackPercent = totalScore === 0 ? 50 : (game.scores.B / totalScore) * 100;
+  document.querySelector(".score-bar-black").style.width = `${blackPercent}%`;
+  document.querySelector(".score-bar-red").style.width = `${100 - blackPercent}%`;
   $("match-actions").hidden = state.waiting || game.finished;
   $("cancel").disabled = !canPlay() || !game.path.length || requested;
   $("offer").disabled = Boolean(game.finish_offer) || requested;
@@ -138,7 +157,11 @@ function render() {
 
 function activate(data) {
   session = { id: data.id, token: data.token };
-  sessionStorage.setItem(storedRoomKey, JSON.stringify(session));
+  try { sessionStorage.setItem(storedRoomKey, JSON.stringify(session)); } catch { /* Storage can be disabled. */ }
+  if (invitedRoom) {
+    invitedRoom = null;
+    history.replaceState(null, "", "/");
+  }
   state = data;
   cursor = [0, 0];
   render();
@@ -208,24 +231,27 @@ function exitRoom() {
   session = null;
   state = null;
   knownRooms = "";
-  sessionStorage.removeItem(storedRoomKey);
+  try { sessionStorage.removeItem(storedRoomKey); } catch { /* Storage can be disabled. */ }
   render();
 }
 
 async function poll() {
   if (polling || requested) return;
   polling = true;
+  const activeSession = session;
   try {
-    if (session) {
-      const { id, token } = session;
+    if (activeSession) {
+      const { id, token } = activeSession;
       applyState(await api(`/rooms/${id}`, undefined, token));
     } else {
       const result = await api("/rooms");
       if (!session) renderRooms(result.rooms);
     }
   } catch (error) {
-    if (session && [403, 404].includes(error.status)) exitRoom();
-    report(error);
+    if (session === activeSession) {
+      if (session && [403, 404].includes(error.status)) exitRoom();
+      report(error);
+    }
   } finally {
     polling = false;
   }
@@ -261,6 +287,22 @@ board.addEventListener("keydown", (event) => {
 $("size").addEventListener("change", render);
 $("create-local").addEventListener("click", () => createOrJoin("/rooms", { mode: "local", size: boardSize() }));
 $("create-network").addEventListener("click", () => createOrJoin("/rooms", { mode: "network", size: boardSize() }));
+$("join-invite").addEventListener("click", () => createOrJoin(`/rooms/${invitedRoom}/join`, {}));
+$("copy-invite").addEventListener("click", async () => {
+  const field = $("invite-url");
+  try {
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(field.value);
+    } else {
+      field.select();
+      if (!document.execCommand("copy")) throw new Error("Clipboard unavailable");
+    }
+    $("feedback").textContent = "Ссылка скопирована.";
+  } catch {
+    field.select();
+    $("feedback").textContent = "Скопируй выделенную ссылку через Ctrl+C или ⌘C.";
+  }
+});
 for (const action of ["cancel", "offer", "accept", "decline"]) {
   $(action).addEventListener("click", () => act(action));
 }
@@ -277,6 +319,7 @@ $("leave").addEventListener("click", async () => {
 
 try {
   session = JSON.parse(sessionStorage.getItem(storedRoomKey));
+  if (invitedRoom && session?.id !== invitedRoom) session = null;
 } catch {
   session = null;
 }

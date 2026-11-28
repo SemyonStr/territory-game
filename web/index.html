@@ -3,14 +3,25 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#10212c">
+  <meta name="theme-color" content="#130d35">
   <title>Точка захвата</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
 </head>
 <body>
+  <svg class="constellations" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
+    <g class="constellation-lines">
+      <path d="M20 270 L82 230 L110 275 L155 248 M630 65 L690 38 L750 61 L792 42 M1210 750 L1260 710 L1315 734 L1380 680"/>
+    </g>
+    <g class="constellation-stars">
+      <circle cx="20" cy="270" r="3"/><circle cx="82" cy="230" r="3"/><circle cx="110" cy="275" r="2"/><circle cx="155" cy="248" r="2"/>
+      <circle cx="630" cy="65" r="2"/><circle cx="690" cy="38" r="3"/><circle cx="750" cy="61" r="2"/><circle cx="792" cy="42" r="2"/>
+      <circle cx="1210" cy="750" r="2"/><circle cx="1260" cy="710" r="3"/><circle cx="1315" cy="734" r="2"/><circle cx="1380" cy="680" r="3"/>
+      <circle cx="35" cy="485" r="1.5"/><circle cx="130" cy="590" r="1.5"/><circle cx="1330" cy="190" r="1.5"/><circle cx="1400" cy="380" r="1.5"/>
+    </g>
+  </svg>
   <header class="header">
-    <div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><h1>Точка захвата</h1></div>
+    <div class="brand"><svg class="mark" viewBox="0 0 52 46" aria-hidden="true"><path d="M8 37 26 8 44 37Z"/><circle cx="26" cy="8" r="7"/><circle cx="8" cy="37" r="7"/><circle cx="44" cy="37" r="7"/></svg><h1>Точка захвата</h1></div>
     <button id="leave" class="quiet" hidden>К списку игр</button>
   </header>
 
@@ -28,6 +39,7 @@
       <section id="lobby" class="panel" aria-label="Новая игра">
         <h2>Новая игра</h2>
         <p>Соединяй точки своего цвета, замыкай стены и захватывай поле.</p>
+        <button id="join-invite" class="primary" hidden></button>
         <label for="size">Размер поля</label>
         <select id="size"></select>
         <button id="create-local" class="primary">Играть за одним компьютером</button>
@@ -42,9 +54,18 @@
         <p class="seat" id="seat" hidden></p>
         <h2 id="turn">Ход чёрных</h2>
         <p id="instruction"></p>
+        <div id="invite" hidden>
+          <label for="invite-url">Ссылка на комнату</label>
+          <input id="invite-url" type="text" readonly spellcheck="false">
+          <button id="copy-invite" class="primary">Скопировать ссылку</button>
+        </div>
         <div class="scores" aria-label="Площадь территорий в клетках">
-          <div class="score"><span class="dot black"></span><span>Чёрные</span><strong id="score-black">0</strong></div>
-          <div class="score"><span class="dot red"></span><span>Красные</span><strong id="score-red">0</strong></div>
+          <div class="score"><span class="dot black"></span><span class="score-label"><b>Чёрные</b><small>Площадь территории</small></span><strong id="score-black">0</strong></div>
+          <div class="score-bar" aria-hidden="true">
+            <div class="score-bar-black"></div>
+            <div class="score-bar-red"></div>
+          </div>
+          <div class="score"><span class="dot red"></span><span class="score-label"><b>Красные</b><small>Площадь территории</small></span><strong id="score-red">0</strong></div>
         </div>
         <div id="match-actions">
           <button id="cancel" class="secondary">Отменить ход</button>
