@@ -1,0 +1,36 @@
+name: Network game
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      online:
+        description: Test a real Cloudflare tunnel
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, macos-15-intel]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Check network play and cloudflared download
+        run: python -m unittest -v
+        env:
+          PYTHONUTF8: '1'
+          TERRITORY_TEST_DOWNLOAD: '1'
+          TERRITORY_TEST_ONLINE: ${{ (runner.os == 'Windows' || inputs.online) && '1' || '0' }}
+      - name: Check browser script
+        run: node --check web/app.js
