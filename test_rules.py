@@ -232,14 +232,33 @@ class GameTest(unittest.TestCase):
 
 
 class RoomTest(unittest.TestCase):
-    def test_second_player_joins_and_only_opponent_can_accept(self):
+    def setUp(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        rooms = Rooms(Path(folder.name) / "history.sqlite3")
-        first = rooms.create({"size": 4, "mode": "network"})
+        self.rooms = Rooms(Path(folder.name) / "history.sqlite3")
+
+    def test_network_requires_distinct_nonempty_player_names(self):
+        with self.assertRaisesRegex(RuleError, "Введи имя"):
+            self.rooms.create({"size": 4, "mode": "network", "player_name": "  "})
+        first = self.rooms.create({"size": 4, "mode": "network", "player_name": "  Анна   Иванова  "})
+        room = self.rooms.access(first["id"])
+        with self.assertRaisesRegex(RuleError, "Введи имя"):
+            self.rooms.join(room, {})
+        with self.assertRaisesRegex(RuleError, "имя уже используется"):
+            self.rooms.join(room, {"player_name": "анна иванова"})
+        self.assertTrue(room.waiting)
+        self.assertEqual(room.names[first["seat"]], "Анна Иванова")
+        with self.assertRaisesRegex(RuleError, "до 24 символов"):
+            self.rooms.join(room, {"player_name": "А" * 25})
+        second = self.rooms.join(room, {"player_name": "  Борис "})
+        self.assertEqual(second["names"][second["seat"]], "Борис")
+
+    def test_second_player_joins_and_only_opponent_can_accept(self):
+        rooms = self.rooms
+        first = rooms.create({"size": 4, "mode": "network", "player_name": "Анна"})
         self.assertEqual(rooms.available()["rooms"][0]["id"], first["id"])
         room = rooms.access(first["id"])
-        second = rooms.join(room)
+        second = rooms.join(room, {"player_name": "Борис"})
         self.assertEqual(rooms.available()["rooms"], [])
         self.assertEqual(second["seat"], opponent(first["seat"]))
         rooms.action(room, first["seat"], {"action": "offer"})

@@ -105,6 +105,7 @@ class NetworkTest(unittest.TestCase):
         room = "/" + first["id"]
         self.assertNotEqual(first["seat"], second["seat"])
         self.assertNotEqual(first["token"], second["token"])
+        self.assertEqual(second["names"], {first["seat"]: "Ведущий", second["seat"]: "Гость"})
         self.assertFalse(api(host, origin, room, token=first["token"])["waiting"])
         self.assertEqual(api(guest, origin, "")["rooms"], [])
         with self.assertRaises(HTTPError) as full:
@@ -128,14 +129,30 @@ class NetworkTest(unittest.TestCase):
         with launch("lan") as lines:
             origin = wait_for_url(lines, r"http://127\.0\.0\.1:\d+/")
             host, guest = build_opener(), build_opener()
-            first = api(host, origin, "", {"size": 4, "mode": "network"})
+            first = api(host, origin, "", {"size": 4, "mode": "network", "player_name": "Ведущий"})
             self.assertEqual(api(guest, origin, "")["rooms"][0]["id"], first["id"])
             invite = urljoin(origin, first["invite"])
             with request(guest, invite) as response:
                 self.assertEqual(parse_qs(urlsplit(response.url).query), {"room": [first["id"]]})
                 self.assertIn(b'id="join-invite"', response.read())
-            second = api(guest, invite, f"/{first['id']}/join", {})
+            second = api(guest, invite, f"/{first['id']}/join", {"player_name": "Гость"})
             self.game_between_two_clients(host, guest, origin, first, second)
+
+    def test_music_supports_browser_range_requests(self):
+        with launch("local") as lines:
+            origin = wait_for_url(lines, r"http://127\.0\.0\.1:\d+/")
+            url = urljoin(origin, "BandLabSong.mp3")
+            original = (ROOT / "web" / "BandLabSong.mp3").read_bytes()
+            with build_opener().open(Request(url, headers={"Range": "bytes=0-31"}), timeout=5) as part:
+                self.assertEqual(part.status, 206)
+                self.assertEqual(part.headers["Content-Type"], "audio/mpeg")
+                self.assertEqual(part.headers["Content-Range"], f"bytes 0-31/{len(original)}")
+                self.assertEqual(part.read(), original[:32])
+            with self.assertRaises(HTTPError) as bad_range:
+                build_opener().open(Request(url, headers={"Range": "bytes=-0"}), timeout=5)
+            with bad_range.exception as error:
+                self.assertEqual(error.code, 416)
+                self.assertEqual(error.headers["Content-Range"], f"bytes */{len(original)}")
 
     def test_cloudflared_assets_for_supported_os(self):
         self.assertEqual(release_asset("Windows", "AMD64"), "cloudflared-windows-amd64.exe")
@@ -171,9 +188,9 @@ class NetworkTest(unittest.TestCase):
             with self.assertRaises(HTTPError) as unauthenticated:
                 api(guest, origin, "")
             self.assertEqual(unauthenticated.exception.code, 403)
-            first = api(host, origin, "", {"size": 4, "mode": "network"})
+            first = api(host, origin, "", {"size": 4, "mode": "network", "player_name": "Ведущий"})
             with request(guest, urljoin(origin, first["invite"])) as response:
                 self.assertEqual(parse_qs(urlsplit(response.url).query), {"room": [first["id"]]})
                 self.assertIn(b'id="join-invite"', response.read())
-            second = api(guest, origin, f"/{first['id']}/join", {})
+            second = api(guest, origin, f"/{first['id']}/join", {"player_name": "Гость"})
             self.game_between_two_clients(host, guest, origin, first, second)

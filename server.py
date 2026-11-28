@@ -27,7 +27,9 @@ STATIC_FILES = {
     "/": ("index.html", "text/html"),
     "/app.js": ("app.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
+    "/typography.css": ("typography.css", "text/css"),
 }
+MUSIC_FILE = "BandLabSong.mp3"
 ROOM_ID = re.compile(r"[0-9A-F]{6}")
 
 
@@ -41,11 +43,16 @@ DEMO_SPEEDS = (250, 600, 1200, 2400)
 HISTORY_MODES = ("local", "network")
 
 
-def player_name(body: dict, seat: str) -> str:
-    name = body.get("player_name", "")
-    if not isinstance(name, str) or len(name) > 24:
+def player_name(body: dict) -> str:
+    name = body.get("player_name")
+    if not isinstance(name, str):
+        raise RuleError("Введи имя игрока.")
+    name = " ".join(name.split())
+    if not name:
+        raise RuleError("Введи имя игрока.")
+    if len(name) > 24:
         raise RuleError("Имя игрока должно содержать до 24 символов.")
-    return " ".join(name.split()) or ("Чёрные" if seat == "B" else "Красные")
+    return name
 
 
 def difficulty(value: str) -> str:
@@ -127,9 +134,9 @@ class Rooms:
             seat = secrets.choice(("B", "R"))
         room = Room(room_id, mode, game, {token: seat}, seconds=seconds)
         if mode == "network":
-            room.names[seat] = player_name(body, seat)
+            room.names[seat] = player_name(body)
         if mode == "local":
-            room.names = {"B": player_name({}, "B"), "R": player_name({}, "R")}
+            room.names = {"B": "Чёрные", "R": "Красные"}
             room.frames.append(game.snapshot())
         if mode in ("bot", "demo"):
             room.bots["R"] = difficulty(body.get("red_level", "medium"))
@@ -147,12 +154,12 @@ class Rooms:
             raise RequestError(HTTPStatus.NOT_FOUND, "Комната не найдена.")
         return room
 
-    def join(self, room: Room, body: dict | None = None) -> dict:
+    def join(self, room: Room, body: dict) -> dict:
         if not room.waiting:
             raise RequestError(HTTPStatus.CONFLICT, "В этой комнате уже два игрока.")
         token = secrets.token_urlsafe(24)
         seat = opponent(next(iter(room.seats.values())))
-        name = player_name(body or {}, seat)
+        name = player_name(body)
         if name.casefold() == next(iter(room.names.values())).casefold():
             raise RuleError("Это имя уже используется в комнате. Выбери другое.")
         room.names[seat] = name
@@ -265,15 +272,50 @@ class GameServer(ThreadingHTTPServer):
 class Handler(BaseHTTPRequestHandler):
     server: GameServer
 
-    def reply(self, status: int, data: bytes, content_type: str) -> None:
+    def reply(self, status: int, data: bytes, content_type: str,
+              headers: dict[str, str] | None = None) -> None:
         self.send_response(status)
-        self.send_header("Content-Type", content_type + "; charset=utf-8")
+        if content_type.startswith("text/") or content_type == "application/json":
+            content_type += "; charset=utf-8"
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(data)
+
+    def music_reply(self) -> None:
+        path = STATIC_DIRECTORY / MUSIC_FILE
+        size = path.stat().st_size
+        request_range = self.headers.get("Range")
+        headers = {"Accept-Ranges": "bytes"}
+        if request_range is None:
+            self.reply(HTTPStatus.OK, path.read_bytes(), "audio/mpeg", headers)
+            return
+
+        match = re.fullmatch(r"bytes=(\d{0,20})-(\d{0,20})", request_range)
+        start, end = size, size - 1
+        if match:
+            first, last = match.groups()
+            if first:
+                start = int(first)
+                if last:
+                    end = min(end, int(last))
+            elif last:
+                start = max(0, size - int(last))
+        if start > end:
+            headers["Content-Range"] = f"bytes */{size}"
+            self.reply(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE, b"", "audio/mpeg", headers)
+            return
+
+        with path.open("rb") as stream:
+            stream.seek(start)
+            chunk = stream.read(end - start + 1)
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+        self.reply(HTTPStatus.PARTIAL_CONTENT, chunk, "audio/mpeg", headers)
 
     def json_reply(self, status: int, data: dict) -> None:
         self.reply(status, json.dumps(data, ensure_ascii=False).encode(), "application/json")
@@ -343,6 +385,9 @@ class Handler(BaseHTTPRequestHandler):
         location = urlsplit(self.path)
         path = location.path
         if self.server.access_key is not None and not self.allow_invite(method, path, location.query):
+            return
+        if method == "GET" and path == "/" + MUSIC_FILE:
+            self.music_reply()
             return
         if method == "GET" and path in STATIC_FILES:
             filename, content_type = STATIC_FILES[path]

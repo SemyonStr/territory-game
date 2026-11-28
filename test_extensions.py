@@ -63,10 +63,10 @@ class ExtensionTest(unittest.TestCase):
 
     def test_expiration_removes_draft_and_rejects_stale_click(self):
         with patch("server.monotonic", return_value=10):
-            first = self.rooms.create({"size": 4, "mode": "network", "seconds": 15})
+            first = self.rooms.create({"size": 4, "mode": "network", "seconds": 15, "player_name": "Маша"})
             room = self.rooms.access(first["id"])
             self.assertIsNone(room.deadline)
-            self.rooms.join(room)
+            self.rooms.join(room, {"player_name": "Петя"})
             self.assertEqual(room.deadline, 25)
             self.rooms.action(room, "B", {"action": "click", "x": 1, "y": 2, "turn": 1})
         with patch("server.monotonic", return_value=25):
