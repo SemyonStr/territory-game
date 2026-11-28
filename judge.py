@@ -118,6 +118,7 @@ class Territory:
     vertices: Polygon
     mask: int
     wall: frozenset[Edge]
+    contours: tuple[Polygon, ...] = ()
 
 
 def territory(size: int, color: str, vertices: Polygon) -> Territory:

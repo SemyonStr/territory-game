@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from game import Game, NO_MOVES, RuleError, opponent
-from judge import check_boundary, solve, territory
+from judge import check_boundary, edge_inside, face, polygon_mask, solve, territory
 from server import Rooms
 
 
@@ -126,6 +126,70 @@ class GameTest(unittest.TestCase):
         game.click((2, 2))
         self.assertEqual(game.turn, "R")
         self.assertFalse(game.extra_turn)
+
+    def test_adjacent_triangles_merge_without_granting_another_turn(self):
+        game = Game(4, first="R", treasures=((0, 0),))
+        game.points = {(x, y): "R" if x <= 1 and y <= 1 else "B"
+                       for x in range(5) for y in range(5)}
+        first = ((0, 0), (1, 0), (1, 1))
+        second = ((0, 0), (1, 1), (0, 1))
+        for point in (*first, first[0]):
+            game.click(point)
+        self.assertTrue(game.extra_turn)
+        self.assertEqual(game.scores()["R"], 4)
+        for point in (*second, second[0]):
+            game.click(point)
+        self.assertEqual(len(game.territories), 1)
+        self.assertEqual(len(game.territories[0].wall), 4)
+        self.assertEqual(game.scores()["R"], 10)
+        self.assertFalse(game.extra_turn)
+        self.assertEqual(game.turn, "B")
+        self.assertFalse(game._has_wall("R"))
+        self.assertTrue(edge_inside(4, (0, 0), (1, 1), game.territories))
+
+    def test_single_capture_joins_both_neighbors_and_removes_their_seams(self):
+        game = Game(4)
+        game.points = {(x, y): "B" for x in range(4) for y in range(2)}
+        for x in (0, 2, 1):
+            game.turn = "B"
+            for point in ((x, 0), (x + 1, 0), (x + 1, 1), (x, 1), (x, 0)):
+                game.click(point)
+        self.assertEqual(len(game.territories), 1)
+        self.assertEqual(game.scores()["B"], 6)
+        self.assertEqual(len(game.territories[0].wall), 8)
+        self.assertTrue(edge_inside(4, (1, 0), (1, 1), game.territories))
+        self.assertTrue(edge_inside(4, (2, 0), (2, 1), game.territories))
+
+    def test_corner_contact_stays_separate_and_a_hole_stays_open(self):
+        game = Game(4)
+        game.points = {(x, y): "B" for x in range(4) for y in range(4)}
+        for x, y in ((0, 0), (1, 1)):
+            game.turn = "B"
+            for point in ((x, y), (x + 1, y), (x + 1, y + 1), (x, y + 1), (x, y)):
+                game.click(point)
+        self.assertEqual(len(game.territories), 2)
+
+        game = Game(4)
+        game.points = {(x, y): "B" for x in range(4) for y in range(4)}
+        ring = ((0, 0), (1, 0), (2, 0), (2, 1), (2, 2), (1, 2), (0, 2), (0, 1))
+        for x, y in ring:
+            game.turn = "B"
+            for point in ((x, y), (x + 1, y), (x + 1, y + 1), (x, y + 1), (x, y)):
+                game.click(point)
+        self.assertEqual(len(game.territories), 1)
+        self.assertEqual(game.scores()["B"], 16)
+        area = game.territories[0]
+        self.assertEqual(len(area.contours), 2)
+        self.assertEqual(area.mask & face(4, 1, 1, 0), 0)
+        drawn_mask = polygon_mask(4, area.contours[0]) ^ polygon_mask(4, area.contours[1])
+        self.assertEqual(drawn_mask, area.mask)
+        self.assertEqual(game.snapshot()["territories"][0]["contours"], area.contours)
+        self.assertTrue(game._has_wall("B"))
+        game.turn = "B"
+        for point in ((1, 1), (2, 1), (2, 2), (1, 2), (1, 1)):
+            game.click(point)
+        self.assertEqual(game.scores()["B"], 18)
+        self.assertFalse(game._has_wall("B"))
 
     def test_last_confirmed_point_ends_game_when_both_players_are_blocked(self):
         game = Game(4)

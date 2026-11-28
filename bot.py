@@ -66,19 +66,6 @@ def existing_walls(game: Game, own: set[Point]):
             graph[a].add(b)
             graph[b].add(a)
     yield from face_cycles(graph)
-    # У двух прилегающих захватов общая часть периметра исчезает.
-    by_edge = {}
-    for area in game.territories:
-        if area.color != game.turn:
-            continue
-        adjacent = {by_edge[edge] for edge in area.wall if edge in by_edge}
-        for other in adjacent:
-            outline: dict[Point, set[Point]] = {}
-            for a, b in area.wall ^ other.wall:
-                outline.setdefault(a, set()).add(b)
-                outline.setdefault(b, set()).add(a)
-            yield from face_cycles(outline)
-        by_edge.update(dict.fromkeys(area.wall, area))
 
 
 def new_walls(point: Point, own: set[Point]):

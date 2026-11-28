@@ -2,7 +2,7 @@
 
 from collections.abc import Iterable
 
-from judge import (Point, Territory, check_boundary, contains_point, diagonal,
+from judge import (Edge, Point, Polygon, Territory, check_boundary, contains_point, diagonal,
                    edge_inside, neighbors, territory)
 
 
@@ -98,6 +98,53 @@ class Game:
         self._clear_draft()
         self.message = ""
 
+    @staticmethod
+    def _contours(wall: frozenset[Edge]) -> tuple[Polygon, ...]:
+        # Каждая вершина остаточной границы имеет чётное число рёбер.
+        # Замкнутые обходы описывают и внешний контур, и границы отверстий.
+        graph: dict[Point, set[Point]] = {}
+        for first, second in sorted(wall):
+            graph.setdefault(first, set()).add(second)
+            graph.setdefault(second, set()).add(first)
+        contours = []
+        while graph:
+            start = next(iter(graph))
+            point = start
+            contour = []
+            while True:
+                contour.append(point)
+                following = min(graph[point])
+                graph[point].remove(following)
+                graph[following].remove(point)
+                if not graph[point]:
+                    del graph[point]
+                if not graph[following]:
+                    del graph[following]
+                point = following
+                if point == start:
+                    break
+            contours.append(tuple(contour))
+        return tuple(contours)
+
+    def _keep_capture(self, new: Territory, captured: list[int]) -> None:
+        captured_set = set(captured)
+        remaining = []
+        mask = new.mask
+        wall = set(new.wall)
+        for index, old in enumerate(self.territories):
+            if index in captured_set:
+                continue
+            if old.color == new.color and not new.wall.isdisjoint(old.wall):
+                mask |= old.mask
+                wall.symmetric_difference_update(old.wall)
+            else:
+                remaining.append(old)
+        if mask != new.mask:
+            perimeter = frozenset(wall)
+            contours = self._contours(perimeter)
+            new = Territory(new.color, contours[0], mask, perimeter, contours)
+        self.territories = [*remaining, new]
+
     def _capture(self) -> None:
         vertices = tuple(self.path)
         status, captured = check_boundary(self.size, self.points, self.territories, vertices)
@@ -105,10 +152,7 @@ class Game:
             raise RuleError(ERROR_MESSAGES[status])
 
         new = territory(self.size, self.turn, vertices)
-        captured_set = set(captured)
-        self.territories = [old for index, old in enumerate(self.territories)
-                            if index not in captured_set]
-        self.territories.append(new)
+        self._keep_capture(new, captured)
         for point, color in self.points.items():
             if color != self.turn and contains_point(self.size, new.mask, point):
                 self.points[point] = self.turn
@@ -151,18 +195,9 @@ class Game:
                 else:
                     parents[first] = second
 
-        own = [old for old in self.territories if old.color == color]
-        if cycle_rank > len(own):
-            return True
-
-        # Если размерность совпала, видимые стены образуют базис циклов.
-        # Общая сторона позволяет обвести две территории снаружи.
-        walls = set()
-        for old in own:
-            if not walls.isdisjoint(old.wall):
-                return True
-            walls.update(old.wall)
-        return False
+        # После объединения каждая захваченная область занимает одну грань.
+        # Цикл сверх этого числа ограждает доступную для захвата область.
+        return cycle_rank > sum(old.color == color for old in self.territories)
 
     def _check_game_end(self) -> None:
         if len(self.points) < (self.size + 1) ** 2 or self._has_wall(self.turn):
@@ -245,7 +280,13 @@ class Game:
             "size": self.size, "turn": self.turn, "points": [[*p, c] for p, c in self.points.items()],
             "extra_turn": self.extra_turn, "turn_number": self.turn_number,
             "treasures": sorted(self.treasures),
-            "territories": [{"color": old.color, "vertices": old.vertices} for old in self.territories],
+            "territories": [
+                {
+                    "color": old.color, "vertices": old.vertices,
+                    **({"contours": old.contours} if old.contours else {}),
+                }
+                for old in self.territories
+            ],
             "path": self.path.copy(), "pending_point": self.pending_point,
             "scores": scores, "finish_offer": self.finish_offer,
             "finished": self.finished, "winner": winner, "message": self.message,
