@@ -28,6 +28,7 @@ class Game:
             raise RuleError("Размер поля должен быть от 4 до 20.")
         self.size = size
         self.turn = first
+        self.extra_turn = False
         self.points: dict[Point, str] = {}
         self.territories: list[Territory] = []
         self.path: list[Point] = []
@@ -52,7 +53,7 @@ class Game:
         if point == self.path[0]:
             if len(self.path) == 1 and self.pending_point == point:
                 self._clear_draft()
-                self.turn = opponent(self.turn)
+                self._pass_turn()
                 self.message = ""
                 self._check_game_end()
                 return
@@ -82,6 +83,10 @@ class Game:
         self.pending_point = None
         self.path.clear()
 
+    def _pass_turn(self) -> None:
+        self.turn = opponent(self.turn)
+        self.extra_turn = False
+
     def cancel_turn(self) -> None:
         if self.pending_point is not None:
             del self.points[self.pending_point]
@@ -104,7 +109,12 @@ class Game:
                 self.points[point] = self.turn
 
         self._clear_draft()
-        self.message = "Территория захвачена. Твой ход ещё раз."
+        if self.extra_turn:
+            self._pass_turn()
+            self.message = "Территория захвачена. Ход передан сопернику."
+        else:
+            self.extra_turn = True
+            self.message = "Территория захвачена. Один дополнительный ход."
         self._check_game_end()
 
     def _has_wall(self, color: str) -> bool:
@@ -157,7 +167,7 @@ class Game:
             return
         other = opponent(self.turn)
         if self._has_wall(other):
-            self.turn = other
+            self._pass_turn()
             self.message = "Ход передан сопернику: у предыдущего игрока нет доступных стен."
         else:
             self._finish("Доступных ходов больше нет.")
@@ -165,6 +175,7 @@ class Game:
     def _finish(self, message: str) -> None:
         self.cancel_turn()
         self.finish_offer = None
+        self.extra_turn = False
         self.finished = True
         self.message = message
 
@@ -204,6 +215,7 @@ class Game:
                       else max(scores, key=scores.__getitem__))
         return {
             "size": self.size, "turn": self.turn, "points": [[*p, c] for p, c in self.points.items()],
+            "extra_turn": self.extra_turn,
             "territories": [{"color": old.color, "vertices": old.vertices} for old in self.territories],
             "path": self.path.copy(), "pending_point": self.pending_point,
             "scores": scores, "finish_offer": self.finish_offer,

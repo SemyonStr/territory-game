@@ -1,12 +1,15 @@
 """Проверка границ. Этот файл можно отправить в Codeforces отдельно."""
 
+from __future__ import annotations
+
 import sys
 from dataclasses import dataclass
+from typing import Tuple
 
 
-Point = tuple[int, int]
-Polygon = tuple[Point, ...]
-Edge = tuple[Point, Point]
+Point = Tuple[int, int]
+Polygon = Tuple[Point, ...]
+Edge = Tuple[Point, Point]
 TOP, RIGHT, BOTTOM, LEFT = range(4)
 
 

@@ -23,6 +23,9 @@ class BoundaryTest(unittest.TestCase):
     def test_official_example_captures_one_and_three(self):
         self.assertEqual(solve(EXAMPLE), "OK\n1 3\n")
 
+    def test_valid_border_with_no_captures_prints_empty_second_line(self):
+        self.assertEqual(solve(b"1\nBB\nB.\n0\n3 0 0 1 0 0 1\n"), "OK\n\n")
+
     def test_error_priority(self):
         self.assertEqual(check_boundary(4, {}, [], ((0, 0), (1, 0), (2, 0)))[0],
                          "Not neighbors")
@@ -34,6 +37,8 @@ class BoundaryTest(unittest.TestCase):
         vertices = ((0, 0), (1, 1), (0, 1), (1, 0))
         points = dict.fromkeys(vertices, "B")
         self.assertEqual(check_boundary(4, points, [], vertices)[0], "Self-intersection")
+        points[(1, 0)] = "R"
+        self.assertEqual(check_boundary(4, points, [], vertices)[0], "Different colors")
 
     def test_rotated_and_reversed_wall_is_duplicate(self):
         vertices = ((0, 0), (1, 0), (1, 1))
@@ -80,7 +85,44 @@ class GameTest(unittest.TestCase):
                          [((3, 3), (3, 4), (4, 3)), boundary])
         self.assertEqual(game.points[(1, 2)], "R")
         self.assertEqual(game.turn, "R")
+        self.assertTrue(game.snapshot()["extra_turn"])
         self.assertEqual(game.snapshot()["scores"], {"B": 1, "R": 15})
+
+    def test_capture_on_extra_turn_scores_and_passes_to_opponent(self):
+        game = Game(4)
+        first = ((0, 0), (1, 0), (0, 1))
+        second = ((3, 3), (4, 3), (3, 4))
+        game.points = dict.fromkeys(first + second, "B")
+        for point in (*first, first[0]):
+            game.action("B", "click", point)
+        self.assertEqual(game.turn, "B")
+        self.assertTrue(game.snapshot()["extra_turn"])
+
+        for point in (*second, second[0]):
+            game.action("B", "click", point)
+        self.assertEqual(game.turn, "R")
+        self.assertFalse(game.snapshot()["extra_turn"])
+        self.assertEqual(game.snapshot()["scores"], {"B": 2, "R": 0})
+        with self.assertRaisesRegex(RuleError, "Сейчас ход соперника"):
+            game.action("B", "click", (2, 2))
+
+    def test_cancel_preserves_extra_turn_and_confirming_point_uses_it(self):
+        game = Game(4)
+        wall = ((0, 0), (1, 0), (0, 1))
+        game.points = dict.fromkeys(wall, "B")
+        for point in (*wall, wall[0]):
+            game.click(point)
+
+        game.click((2, 2))
+        game.cancel_turn()
+        self.assertNotIn((2, 2), game.points)
+        self.assertEqual(game.turn, "B")
+        self.assertTrue(game.extra_turn)
+
+        game.click((2, 2))
+        game.click((2, 2))
+        self.assertEqual(game.turn, "R")
+        self.assertFalse(game.extra_turn)
 
     def test_full_board_can_still_allow_walls(self):
         game = Game(4)
