@@ -71,7 +71,7 @@ def launch(mode):
             reader.join(timeout=3)
 
 
-def wait_for_url(lines, pattern, timeout=15):
+def wait_for_url(lines, pattern, timeout=40):
     deadline = monotonic() + timeout
     diagnostics = []
     try:

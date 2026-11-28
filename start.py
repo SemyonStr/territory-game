@@ -15,13 +15,6 @@ from online import run_online
 def local_addresses() -> list[str]:
     addresses = []
     preferred = None
-    # UDP connect выбирает сетевой интерфейс без отправки пакетов.
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as connection:
-        try:
-            connection.connect(("192.0.2.1", 80))
-            preferred = connection.getsockname()[0]
-        except OSError:
-            pass
     try:
         if platform.system() == "Darwin":
             # Имя Mac не всегда разрешается в IPv4. Интерфейсы en* включают Wi-Fi и Ethernet.
@@ -30,6 +23,14 @@ def local_addresses() -> list[str]:
                 if block.startswith("en"):
                     addresses.extend(re.findall(r"(?m)^\s+inet (\d+\.\d+\.\d+\.\d+) ", block))
         else:
+            # UDP connect определяет интерфейс по умолчанию без отправки пакетов.
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as connection:
+                connection.settimeout(1)
+                try:
+                    connection.connect(("192.0.2.1", 80))
+                    preferred = connection.getsockname()[0]
+                except OSError:
+                    pass
             addresses.extend(info[4][0] for info in socket.getaddrinfo(
                 socket.gethostname(), None, socket.AF_INET, socket.SOCK_STREAM
             ))
@@ -65,8 +66,8 @@ def main() -> None:
     network = mode == "lan"
     with GameServer(("0.0.0.0" if network else "127.0.0.1", 0)) as server:
         local = f"http://127.0.0.1:{server.server_port}/"
-        addresses = [f"http://{ip}:{server.server_port}/" for ip in local_addresses()] if network else []
         print(f"Игра запущена: {local}", flush=True)
+        addresses = [f"http://{ip}:{server.server_port}/" for ip in local_addresses()] if network else []
         if network:
             for address in addresses:
                 print(f"Адрес в локальной сети: {address}", flush=True)
