@@ -12,11 +12,13 @@ from pathlib import Path
 from queue import Empty, Queue
 from threading import Thread
 from time import monotonic, sleep
+from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urljoin, urlsplit
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 from online import cloudflared_path, release_asset
+from server import GameServer
 
 
 ROOT = Path(__file__).resolve().parent
@@ -41,7 +43,7 @@ def launch(mode):
     if os.name == "nt":
         command = [os.environ["COMSPEC"], "/d", "/c", "start-windows.bat"]
     else:
-        command = ["/bin/bash", "-x", "./start-mac.command"]
+        command = ["/bin/bash", "./start-mac.command"]
     env = dict(os.environ)
     env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
     with subprocess.Popen(
@@ -74,7 +76,7 @@ def launch(mode):
             reader.join(timeout=3)
 
 
-def wait_for_url(lines, pattern, timeout=40):
+def wait_for_url(lines, pattern, timeout=15):
     deadline = monotonic() + timeout
     diagnostics = []
     try:
@@ -92,6 +94,10 @@ def wait_for_url(lines, pattern, timeout=40):
 
 
 class NetworkTest(unittest.TestCase):
+    def test_server_binds_without_reverse_dns(self):
+        with patch("socket.getfqdn", side_effect=AssertionError("reverse DNS")), GameServer(("0.0.0.0", 0)) as server:
+            self.assertGreater(server.server_port, 0)
+
     def game_between_two_clients(self, host, guest, origin, first, second):
         room = "/" + first["id"]
         self.assertNotEqual(first["seat"], second["seat"])

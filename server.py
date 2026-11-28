@@ -9,6 +9,7 @@ from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 from threading import Lock
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -106,6 +107,11 @@ class GameServer(ThreadingHTTPServer):
         self.rooms = Rooms()
         self.access_key = access_key
         super().__init__(address, Handler)
+
+    def server_bind(self) -> None:
+        # Reverse DNS в HTTPServer может задержать запуск. Для игры достаточно IPv4-адреса.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 class Handler(BaseHTTPRequestHandler):
